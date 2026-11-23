@@ -52,5 +52,5 @@ for EULER in 32 8; do
     [ -f "$OUT/${NAME}_frames.png" ] && { echo "done already: $NAME"; continue; }  # the last file the script writes
     python -u scripts/eval/eval_zelda_rollout.py --device cuda --dynamics "$DYNAMICS" --tokenizer "$TOKENIZER" \
         --action-file "$ACTION_FILE" --action-dir "$ACTION_DIR" --test-h5 "$TEST_H5" \
-        --split "$SPLIT" --horizon 32 --euler-steps "$EULER" --out "$OUT/$NAME"
+        --split "$SPLIT" --horizon 32 --euler-steps "$EULER" --out "$OUT/$NAME" ${LIMIT:+--limit "$LIMIT"}   # LIMIT=<n>: first n rollouts only (a test)
 done
