@@ -1,0 +1,50 @@
+# "own outputs": as "continued unchanged" (dynamics_continued_unchanged.yaml) with one change, the context of each training window
+# is made by the model itself: clips of 7 frames (z0 .. z6), the trained window is (z3, z4, z5 | z6) and z3, z4, z5 are first
+# remade in a chain by the weights being trained, without gradient, each from the 3 frames before it (z0 z1 z2 real):
+# noise the real frame to a level s ~ U(0, 1), then one Euler step to the clean estimate. The loss is the usual one, on z6.
+# What differs from strip clipped's own yaml, for the three runs alike: the start (init_weights), the learning rate, the length.
+# Launch: cluster/jeanzay/train_long_rollouts.sh own_outputs (it passes the five paths below from the folder that holds strip clipped).
+batch_size_per_gpu: 8      # x 8 GPUs = a batch of 64, as strip clipped
+gradient_accumulation_steps: 1
+n_updates: 100000          # strip clipped: 200000
+learning_rate: 0.0001      # strip clipped: 0.001, cosine down to 1%
+constant_lr_warmup_steps: 1000   # linear warm-up over 1,000 steps, then constant (the optimizer starts fresh)
+log_interval: 5000         # checkpoint + sampled-prediction PNG; steps 25000, 50000, 75000 and 99999 are scored by the rollout eval
+
+# start: strip clipped's trained weights and its EMA weights; fresh optimizer, schedule and step count
+init_weights: results/dynamics_strip_clipped/dynamics/checkpoints/dynamics_step_199999
+init_online_weights: true
+
+context_remake: true     # the only change from dynamics_continued_unchanged.yaml (3 more model passes per step, without gradient)
+
+use_actions: true
+
+extra_frame_skip: 2        # YouTube windows at rows (r, r + 2, ...), our capture at skip 4, as strip clipped
+
+embed_dim: 256
+num_heads: 8
+hidden_dim: 512
+num_blocks: 12
+
+dynamics_type: flow
+fm_pred: v
+fm_shift: 3.0
+qk_norm: true
+ema_decay: 0.999
+seed: 0
+
+token_loss: focal         # mean(sg((e / per-sample mean e)^focal_gamma) * e) over the tokens in the loss
+focal_gamma: 1.0
+focal_exclude_scroll_strip: false
+focal_strip_clip: true   # the strip revealed by the camera scroll counts, its weight capped at 1
+
+video_tokenizer_path: results/zelda_more_data_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_59000   # frozen, 5 h
+latent_actions_path: results/small_action_actions_oversampling_crop_shift_200000_yt2   # action dir: action model + mean/std
+action_file: data/zelda_more_train_small_action_oversampling_crop_shift_200000_yt2.npy  # raw (s, a) per row: base .h5 from row 0, then YouTube
+
+test_eval_h5: data/zelda_test_frames.h5
+test_eval_interval: 0   # off: the checkpoints are scored by the rollout eval (cluster/jeanzay/eval_zelda_rollout.sh)
+
+# resume an interrupted run: a checkpoint dir of this run (…/dynamics/checkpoints/dynamics_step_N). It restores weights, EMA,
+# optimizer, step count and the place in the lr schedule, and takes over from init_weights
+checkpoint:

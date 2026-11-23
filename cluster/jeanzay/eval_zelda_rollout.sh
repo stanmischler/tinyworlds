@@ -5,6 +5,9 @@
 # (idrenv has no effect inside a job: the job inherits $WORK from the shell that submits it, and stops if it is not the ehr project's.)
 #   sbatch --test-only cluster/jeanzay/eval_zelda_rollout.sh <run> <dev|confirm>     # submits nothing: Slurm's check and estimated start
 # The checkpoints and the data are read in place from the run folder that trained the model (INPUTS, default weights-and-window).
+# A run trained in this folder (results/<run>/, e.g. cluster/jeanzay/train_long_rollouts.sh) is read here; tokenizer, actions and
+# test frames still come from INPUTS:
+#   eval "$(idrenv -d ehr)" && STEP=25000 sbatch cluster/jeanzay/eval_zelda_rollout.sh own_outputs dev
 # STEP=<n> scores another checkpoint than the last one (199999). Outputs: results/evals/zelda_rollout/<run>_<step>_<split>_s<euler>.json,
 # .png, _frames.png, and one SCORE line per Euler setting in logs/zelda_rollout_<job id>.out.
 #SBATCH --job-name=zelda_rollout
@@ -29,7 +32,9 @@ export MPLBACKEND=Agg PYTHONPATH="$PWD" HF_HOME="$WORK/hf_home" HF_HUB_OFFLINE=1
 
 INPUTS="${INPUTS:-$WORK/runs/weights-and-window}"
 [[ "$PWD" != "$INPUTS" ]] || { echo "submit from this eval's own run folder, not from the folder that is only read"; exit 1; }
-DYNAMICS="$INPUTS/results/$RUN/dynamics/checkpoints/dynamics_step_$STEP"
+RUN_DIR="results/$RUN"                              # a run trained in this folder
+[ -d "$RUN_DIR" ] || RUN_DIR="$INPUTS/results/$RUN"   # otherwise one of the folder that is only read
+DYNAMICS="$RUN_DIR/dynamics/checkpoints/dynamics_step_$STEP"
 TOKENIZER="$INPUTS/results/zelda_more_data_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_59000"
 ACTIONS=oversampling_crop_shift_200000_yt2
 ACTION_FILE="$INPUTS/data/zelda_test_small_action_$ACTIONS.npy"
