@@ -15,7 +15,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --hint=nomultithread
-#SBATCH --time=01:00:00
+#SBATCH --time=01:30:00
 #SBATCH --output=logs/%x_%j.out
 set -euo pipefail
 RUN="$1"
@@ -28,6 +28,7 @@ source "$WORK/envs/tinyworlds-a100/bin/activate"
 export MPLBACKEND=Agg PYTHONPATH="$PWD" HF_HOME="$WORK/hf_home" HF_HUB_OFFLINE=1 TORCH_HOME="$WORK/torch_home"
 
 INPUTS="${INPUTS:-$WORK/runs/weights-and-window}"
+[[ "$PWD" != "$INPUTS" ]] || { echo "submit from this eval's own run folder, not from the folder that is only read"; exit 1; }
 DYNAMICS="$INPUTS/results/$RUN/dynamics/checkpoints/dynamics_step_$STEP"
 TOKENIZER="$INPUTS/results/zelda_more_data_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_59000"
 ACTIONS=small_action_oversampling_crop_shift_200000_yt2
@@ -43,7 +44,7 @@ done
 OUT=results/evals/zelda_rollout; mkdir -p "$OUT"
 for EULER in 32 8; do
     NAME="${RUN}_${STEP}_${SPLIT}_s${EULER}"
-    [ -f "$OUT/$NAME.json" ] && { echo "done already: $NAME"; continue; }
+    [ -f "$OUT/${NAME}_frames.png" ] && { echo "done already: $NAME"; continue; }  # the last file the script writes
     python -u scripts/eval/eval_zelda_rollout.py --device cuda --dynamics "$DYNAMICS" --tokenizer "$TOKENIZER" \
         --action-file "$ACTION_FILE" --action-dir "$ACTION_DIR" --test-h5 "$TEST_H5" \
         --split "$SPLIT" --horizon 32 --euler-steps "$EULER" --out "$OUT/$NAME"

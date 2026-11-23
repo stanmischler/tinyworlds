@@ -22,7 +22,7 @@ import torch
 
 from evaluation.image_grid import render_grid
 from evaluation.image_metrics import psnr
-from evaluation.link_box import box_lpips, box_psnr, centred_box
+from evaluation.link_box import BOX, box_lpips, box_psnr, centred_box
 from evaluation.windows import load_window_batch, to_model_range, to_unit
 
 CONTEXT = 3  # real frames a prediction reads; the tokenizer and the dynamics model were trained on clips of CONTEXT + 1
@@ -164,7 +164,7 @@ def link_boxes(target_rows, centres, overlay, frame_size):
     centres: labelled_link_centres; overlay: rows showing a dialog overlay (evaluation.link_box.overlay_rows).
     A judged frame has the box eval_next_frame.py gives it: none when Link is not visible, or when the frame or the frame
     before it shows an overlay (paused game). A frame between two judged frames gets the midpoint of their centres when
-    both have a box and it is not paused itself. (Judged frames start 12 rows into a test block, so the two neighbours
+    both have a box at most half a box apart and it is not paused itself. (Judged frames start 12 rows into a test block, so the two neighbours
     of a frame are always in its block.)"""
     def paused(row):
         return row in overlay or row - FRAME_SKIP in overlay
@@ -172,12 +172,15 @@ def link_boxes(target_rows, centres, overlay, frame_size):
     def judged_centre(row):
         return None if paused(row) else centres.get(row)
 
+    def close(a, b):  # farther apart than half a box (a screen change): the midpoint would miss Link
+        return max(abs(a[0] - b[0]), abs(a[1] - b[1])) <= BOX // 2
+
     boxes = []
     for row in target_rows:
         centre = judged_centre(row)
         if row not in centres and not paused(row):
             before, after = judged_centre(row - FRAME_SKIP), judged_centre(row + FRAME_SKIP)
-            if before is not None and after is not None:
+            if before is not None and after is not None and close(before, after):
                 centre = ((before[0] + after[0]) / 2, (before[1] + after[1]) / 2)
         boxes.append((-1, -1) if centre is None else centred_box(*centre, frame_size))
     return torch.tensor(boxes)

@@ -56,7 +56,8 @@ def main():
 
     tok, _ = load_videotokenizer_from_checkpoint(args.tokenizer, device)
     dyn, _ = load_dynamics_from_checkpoint(args.dynamics, device)  # EMA weights when the checkpoint has them
-    tok.eval(), dyn.eval()
+    tok.eval()
+    dyn.eval()
     lpips_fn = try_lpips(device)
     assert lpips_fn is not None, 'the lpips package is needed'
     actions = standardised_actions(args.action_file, args.action_dir, device)  # [N, A]
