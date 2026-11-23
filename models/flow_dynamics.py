@@ -322,9 +322,11 @@ class FlowDynamicsModel(nn.Module):
         return v_null + self.guidance_scale * (v - v_null)
 
     @torch.no_grad()
-    def sample_next(self, context_latents, conditioning, num_steps, generator=None):
-        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None
+    def sample_next(self, context_latents, conditioning, num_steps, generator=None, noise=None):
+        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None;
+        # noise: [B, P, L] starting noise chosen by the caller (noise source only), None = drawn here
         # Euler integration from noise over the shifted grid; returns the rounded new frame [B, P, L]
+        assert noise is None or self.fm_source == "noise", 'a given starting noise needs fm_source "noise"'
         B, Tc, P, L = context_latents.shape
         dev = context_latents.device
         if self.fm_source == "copy":
@@ -332,7 +334,7 @@ class FlowDynamicsModel(nn.Module):
         elif self.fm_source == "bridge":
             x = context_latents[:, -1].float()  # [B, P, L] bridge: start from the clean last context frame
         else:
-            x = torch.randn(B, P, L, device=dev, generator=generator)  # [B, P, L]
+            x = torch.randn(B, P, L, device=dev, generator=generator) if noise is None else noise.float()  # [B, P, L]
         s_grid = shift_noise_level(torch.linspace(1, 0, num_steps + 1, device=dev), self.fm_shift)  # [N+1], 1 -> 0
         t = torch.ones(B, Tc + 1, device=dev)  # [B, Tc+1]
         ctx = context_latents.float()  # [B, Tc, P, L]

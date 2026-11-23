@@ -10,6 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from evaluation.image_metrics import psnr
 from evaluation.motion import camera_compensated_diff, overlay_intervals, revealed_mask
 
 BOX = 32
@@ -17,22 +18,37 @@ LPIPS_SIZE = 128  # crops are upsampled to this before LPIPS (AlexNet features a
 INCEPTION_SIZE = 299
 
 
-def overlay_windows(h5_path, windows, context, frame_skip):
-    """-> list[bool], one per (block_id, local_start) window: True when the last context frame or the target shows an
-    overlay (dialog box) over a paused game. Overlays are found once per test block on its frames `frame_skip` apart,
-    from the block start, which is the grid every window's frames sit on (window starts step by a multiple of it)."""
+def overlay_rows(h5_path, frame_skip):
+    """-> set of the test file's rows that show an overlay (dialog box) over a paused game. Overlays are found once per
+    test block on its frames `frame_skip` apart, from the block start: only rows on that grid can be in the set."""
     with h5py.File(h5_path, 'r') as f:
         blocks = json.loads(f.attrs['test_blocks_local'])
-        assert all((s - blocks[b][0]) % frame_skip == 0 for b, s in windows), \
-            'overlays are found on the frame_skip grid from each block start: sample_stride must be a multiple of frame_skip'
         in_overlay = set()  # local frame indices inside an overlay
         for start, end in blocks:
             idx = list(range(start, end, frame_skip))
             frames = torch.from_numpy(f['frames'][idx]).permute(0, 3, 1, 2).float() / 255  # [N, C, H, W]
             for a, b in overlay_intervals(frames):
                 in_overlay.update(idx[a:b])
+    return in_overlay
+
+
+def overlay_windows(h5_path, windows, context, frame_skip):
+    """-> list[bool], one per (block_id, local_start) window: True when the last context frame or the target shows an
+    overlay (dialog box) over a paused game. Overlays are found on the `frame_skip` grid from each block start
+    (overlay_rows), which is the grid every window's frames sit on (window starts step by a multiple of it)."""
+    with h5py.File(h5_path, 'r') as f:
+        blocks = json.loads(f.attrs['test_blocks_local'])
+    assert all((s - blocks[b][0]) % frame_skip == 0 for b, s in windows), \
+        'overlays are found on the frame_skip grid from each block start: sample_stride must be a multiple of frame_skip'
+    in_overlay = overlay_rows(h5_path, frame_skip)
     span = context * frame_skip
     return [(s + span - frame_skip) in in_overlay or (s + span) in in_overlay for _, s in windows]
+
+
+def centred_box(x, y, frame_size):
+    # Link's centre (x = column, y = row) -> top-left (row, col) of the BOX px box centred on it, clamped inside the frame
+    clamp = lambda c: min(max(int(round(c)) - BOX // 2, 0), frame_size - BOX)  # noqa: E731
+    return clamp(y), clamp(x)
 
 
 def judge_boxes(path, windows, frame_size):
@@ -43,11 +59,10 @@ def judge_boxes(path, windows, frame_size):
     missing = [w for w in windows if tuple(w) not in by_window]
     assert not missing, f'{path} has no box for {len(missing)} windows (e.g. {missing[0]}): it was built for the Zelda ' \
                         'test split with context 3, frame skip 4, stride 8'
-    clamp = lambda c: min(max(int(round(c)) - BOX // 2, 0), frame_size - BOX)  # top-left of a box centred on c
     boxes = []
     for w in windows:
         r = by_window[tuple(w)]
-        boxes.append((-1, -1) if r['x'] is None else (clamp(r['y']), clamp(r['x'])))
+        boxes.append((-1, -1) if r['x'] is None else centred_box(r['x'], r['y'], frame_size))
     return torch.tensor(boxes)  # [N, 2]
 
 
@@ -68,6 +83,15 @@ def box_lpips(lpips_fn, pred, target, boxes):
         return out
     up = lambda x: F.interpolate(x, size=LPIPS_SIZE, mode='bilinear', align_corners=False)
     out[idx] = lpips_fn(up(p) * 2 - 1, up(t) * 2 - 1).flatten().float().cpu()
+    return out
+
+
+def box_psnr(pred, target, boxes):
+    # -> [B] PSNR between the pred and target crops (CPU), NaN where there is no box
+    out = torch.full((pred.shape[0],), float('nan'))
+    (p, idx), (t, _) = crop(pred, boxes), crop(target, boxes)
+    if idx:
+        out[idx] = psnr(p, t).float().cpu()
     return out
 
 
