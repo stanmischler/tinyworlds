@@ -1,7 +1,8 @@
 #!/bin/bash
 # Rollout eval (scripts/eval/eval_zelda_rollout.py) of one Zelda dynamics checkpoint on one half of the held-out capture: 32 predicted
 # frames per rollout, at 32 then at 8 Euler steps, on one A100 of the queue for jobs under 2 h. Submit from this run folder:
-#   sbatch cluster/jeanzay/eval_zelda_rollout.sh <run> <dev|confirm>
+#   eval "$(idrenv -d ehr)" && sbatch cluster/jeanzay/eval_zelda_rollout.sh <run> <dev|confirm>
+# (idrenv has no effect inside a job: the job inherits $WORK from the shell that submits it, and stops if it is not the ehr project's.)
 #   sbatch --test-only cluster/jeanzay/eval_zelda_rollout.sh <run> <dev|confirm>     # submits nothing: Slurm's check and estimated start
 # The checkpoints and the data are read in place from the run folder that trained the model (INPUTS, default weights-and-window).
 # STEP=<n> scores another checkpoint than the last one (199999). Outputs: results/evals/zelda_rollout/<run>_<step>_<split>_s<euler>.json,
@@ -21,7 +22,6 @@ set -euo pipefail
 RUN="$1"
 SPLIT="$2"
 STEP="${STEP:-199999}"
-eval "$(idrenv -d ehr)"  # $WORK and $SCRATCH of the ehr project, not of the login's default one
 [[ "$WORK" == */ehr/* ]] || { echo "\$WORK is $WORK, not the ehr project's"; exit 1; }
 module purge; module load arch/a100 pytorch-gpu/py3/2.8.0
 source "$WORK/envs/tinyworlds-a100/bin/activate"
@@ -31,8 +31,8 @@ INPUTS="${INPUTS:-$WORK/runs/weights-and-window}"
 [[ "$PWD" != "$INPUTS" ]] || { echo "submit from this eval's own run folder, not from the folder that is only read"; exit 1; }
 DYNAMICS="$INPUTS/results/$RUN/dynamics/checkpoints/dynamics_step_$STEP"
 TOKENIZER="$INPUTS/results/zelda_more_data_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_59000"
-ACTIONS=small_action_oversampling_crop_shift_200000_yt2
-ACTION_FILE="$INPUTS/data/zelda_test_$ACTIONS.npy"
+ACTIONS=oversampling_crop_shift_200000_yt2
+ACTION_FILE="$INPUTS/data/zelda_test_small_action_$ACTIONS.npy"
 ACTION_DIR="$INPUTS/results/small_action_actions_$ACTIONS"
 TEST_H5="$INPUTS/data/zelda_test_frames.h5"
 for f in "$DYNAMICS/ema_state_dict.pt" "$DYNAMICS/state.pt" "$TOKENIZER/model_state_dict.pt" "$TOKENIZER/state.pt" "$ACTION_FILE" \
