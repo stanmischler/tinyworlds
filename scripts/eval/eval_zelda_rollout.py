@@ -45,6 +45,8 @@ def main():
     p.add_argument('--link-boxes', default='evaluation/zelda_link_boxes.json')
     p.add_argument('--horizon', type=int, default=32, help='K, frames predicted per rollout')
     p.add_argument('--euler-steps', type=int, required=True, help='Euler steps of the sampler per frame')
+    p.add_argument('--context-noise', type=float, default=0.0,
+                   help='noise level put on the context latents at play and told to the model (a model trained with context_noise_max)')
     p.add_argument('--start-stride', type=int, default=8, help='frames between two rollout starts inside a range')
     p.add_argument('--limit', type=int, help='only the first N rollouts (smoke test)')
     p.add_argument('--seed', type=int, default=0)
@@ -58,6 +60,7 @@ def main():
     dyn, _ = load_dynamics_from_checkpoint(args.dynamics, device)  # EMA weights when the checkpoint has them
     tok.eval()
     dyn.eval()
+    dyn.context_noise = args.context_noise  # read by sample_next: the rollout and the teacher-forced line both get it
     lpips_fn = try_lpips(device)
     assert lpips_fn is not None, 'the lpips package is needed'
     actions = standardised_actions(args.action_file, args.action_dir, device)  # [N, A]
