@@ -1,0 +1,5 @@
+# No tokenizer: action encoder on pixels + flow transformer on 4x4 pixel patches, trained together.
+#   sbatch --gres=gpu:8 --cpus-per-task=64 cluster/jeanzay/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel.yaml
+run_name: joint_pixel
+side: pixel
