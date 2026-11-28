@@ -254,6 +254,38 @@ class FlowDynamicsModel(nn.Module):
             loss = loss + self.correction_weight * corr_loss
         return v_hat, (x1_hat, s, parts), loss
 
+    @torch.no_grad()
+    def remake_last(self, latents, actions, s=None):
+        # the model's own one-step version of a window's last frame, given the frames before it (no gradient):
+        # noise the real frame to a level s, then one Euler step to the clean estimate, as x1_hat in forward()
+        # latents: [B, T, P, L], the first T - 1 are the context (labelled clean), the last is the real frame;
+        # actions: [B, T-1, A] or None; s: [B] noise level, None = drawn here, s ~ U(0, 1) -> [B, P, L]
+        B, T, P, L = latents.shape
+        z = latents[:, -1].float()  # [B, P, L]
+        s = torch.rand(B, device=latents.device) if s is None else s  # [B]
+        sb = s[:, None, None]  # [B, 1, 1]
+        xs = (1 - sb) * z + sb * torch.randn_like(z)  # [B, P, L]
+        t = torch.ones(B, T, device=latents.device)  # [B, T] context is labelled clean (t = 1)
+        t[:, -1] = 1 - s
+        inp = torch.cat([latents[:, :-1].float(), xs[:, None]], dim=1)  # [B, T, P, L]
+        v = self.velocity(inp, actions, t).float()  # [B, P, L]
+        return xs + sb * v  # [B, P, L] at s = 0 this is z itself
+
+    @torch.no_grad()
+    def remake_context(self, latents, actions):
+        # context of the trained window as the model itself would have produced it, in a chain (context_remake).
+        # latents: [B, 2T-1, P, L] real clip, the trained window is its last T frames; actions: [B, 2T-2, A] or None,
+        # actions[:, j] leads from frame j to frame j + 1. For T = 4 (frames z0 .. z6):
+        #   c3 = remake(z3 | z0, z1, z2),  c4 = remake(z4 | z1, z2, c3),  c5 = remake(z5 | z2, c3, c4)
+        # -> [B, T, P, L] = (c3, c4, c5, z6): remade context, real last frame
+        T = (latents.shape[1] + 1) // 2
+        frames = list(latents[:, :T - 1].float().unbind(dim=1))  # T - 1 real frames [B, P, L], the remade ones are appended
+        for k in range(T - 1):  # remake frame T - 1 + k from the window of frames k .. T - 1 + k
+            window = torch.stack(frames[k:] + [latents[:, T - 1 + k].float()], dim=1)  # [B, T, P, L]
+            window_actions = None if actions is None else actions[:, k:k + T - 1]  # [B, T-1, A] as a T-frame sample at frame k
+            frames.append(self.remake_last(window, window_actions))
+        return torch.stack(frames[T - 1:] + [latents[:, -1].float()], dim=1)  # [B, T, P, L]
+
     def bridge_point(self, z0, z1):
         # Brownian bridge between the clean previous frame z0 and the next frame z1 ([B, P, L] each), ViBT Eq. 7-8:
         # x_t = (1 - t) z0 + t z1 + s sqrt(t (1 - t)) eps,  target u_t = (z1 - x_t) / (1 - t) = (z1 - z0) - s sqrt(t / (1 - t)) eps
@@ -322,9 +354,11 @@ class FlowDynamicsModel(nn.Module):
         return v_null + self.guidance_scale * (v - v_null)
 
     @torch.no_grad()
-    def sample_next(self, context_latents, conditioning, num_steps, generator=None):
-        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None
+    def sample_next(self, context_latents, conditioning, num_steps, generator=None, noise=None):
+        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None;
+        # noise: [B, P, L] starting noise chosen by the caller (noise source only), None = drawn here
         # Euler integration from noise over the shifted grid; returns the rounded new frame [B, P, L]
+        assert noise is None or self.fm_source == "noise", 'a given starting noise needs fm_source "noise"'
         B, Tc, P, L = context_latents.shape
         dev = context_latents.device
         if self.fm_source == "copy":
@@ -332,7 +366,7 @@ class FlowDynamicsModel(nn.Module):
         elif self.fm_source == "bridge":
             x = context_latents[:, -1].float()  # [B, P, L] bridge: start from the clean last context frame
         else:
-            x = torch.randn(B, P, L, device=dev, generator=generator)  # [B, P, L]
+            x = torch.randn(B, P, L, device=dev, generator=generator) if noise is None else noise.float()  # [B, P, L]
         s_grid = shift_noise_level(torch.linspace(1, 0, num_steps + 1, device=dev), self.fm_shift)  # [N+1], 1 -> 0
         t = torch.ones(B, Tc + 1, device=dev)  # [B, Tc+1]
         ctx = context_latents.float()  # [B, Tc, P, L]

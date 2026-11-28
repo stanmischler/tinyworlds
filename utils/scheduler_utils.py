@@ -21,4 +21,9 @@ def create_cosine_scheduler(optimizer, total_steps, warmup_fraction=0.05, min_lr
             total_steps=total_steps,
             min_lr=min_lr_fraction
         )
-    ) 
+    )
+
+
+def create_constant_scheduler(optimizer, warmup_steps):
+    # lr = base lr * min(1, step / warmup_steps): linear warm-up from 0 (as the cosine schedule's), then constant
+    return optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda s: min(1.0, s / max(1, warmup_steps)))
