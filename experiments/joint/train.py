@@ -157,6 +157,9 @@ def main():
         if first:
             print(f'resumed at step {step0}', flush=True)
     if cfg.compile:  # the heavy stacks, compiled in place so their weights keep their names; the averaged flow copy is left as it is
+        # Dynamo's graph splitting for DistributedDataParallel fails on these shapes (torch 2.8: "'int' object has no attribute 'meta'",
+        # as in scripts/dynamics/train_dynamics.py); off, each stack compiles as one graph and the gradients are still averaged
+        torch._dynamo.config.optimize_ddp = False
         stacks = [model.flow, model.action_encoder] + ([] if model.in_pixels else [model.tokenizer.encoder, model.tokenizer.decoder])
         for stack in stacks:
             stack.compile(mode='default', dynamic=True)
