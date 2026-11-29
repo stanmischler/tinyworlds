@@ -156,6 +156,10 @@ def main():
         gen.manual_seed(seed_at(step0))
         if first:
             print(f'resumed at step {step0}', flush=True)
+    if cfg.compile:  # the heavy stacks, compiled in place so their weights keep their names; the averaged flow copy is left as it is
+        stacks = [model.flow, model.action_encoder] + ([] if model.in_pixels else [model.tokenizer.encoder, model.tokenizer.decoder])
+        for stack in stacks:
+            stack.compile(mode='default', dynamic=True)
     torch.manual_seed(cfg.seed + 1 + rank + step0)  # from here each process draws its own noise (flow noise levels, tokenizer sampling)
     net = torch.nn.parallel.DistributedDataParallel(model, device_ids=[int(os.environ['LOCAL_RANK'])] if device.startswith('cuda') else None) if world > 1 else model
 

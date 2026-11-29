@@ -49,6 +49,7 @@ action_clip: 0.5
 tokenizer_clip: 1.0
 ema_decay: 0.999
 amp: true
+compile: false         # true: torch.compile on the flow transformer, the action encoder and the tokenizer's two stacks
 
 # ---- logging, checkpoints, the held-out look at each checkpoint
 log_interval: 100
