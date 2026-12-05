@@ -1,0 +1,21 @@
+# "pusht tokenizer": per-frame KL tokenizer on Push-T at 128 px, the Bigfish recipe (../bigfish/tokenizer_long.yaml) at
+# Zelda's resolution. 16 continuous channels per 4x4 patch -> 32x32 tokens per frame (the agent is about 5 px wide, so
+# it spans a couple of tokens). 100k steps x 256 frames = about 54 passes over the 474k training frames.
+batch_size_per_gpu: 64
+gradient_accumulation_steps: 1
+n_updates: 100000
+learning_rate: 0.0002
+log_interval: 3000        # checkpoint + reconstruction PNG every 3000 steps; the last checkpoint is step 99000
+context_length: 4         # frames per clip (per-frame tokenizer: only the batch size in frames)
+
+embed_dim: 256
+num_heads: 8
+hidden_dim: 512
+num_blocks: 8
+
+per_frame: true
+bottleneck: kl
+latent_noise: 0.8
+kl_weight: 1.0e-6
+
+checkpoint:

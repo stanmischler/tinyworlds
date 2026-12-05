@@ -11,6 +11,8 @@ Scored at two resolutions against the native frame resized two ways:
   128: vs the native frame INTER_AREA-resized to 128 (as convert_pusht.py's training set)
 A model's prediction is scored as is at its own resolution, bicubic-upsampled above it and INTER_AREA-downsampled
 below it (a 256 model: 256 direct and 128 downsampled; a 128 model: 128 direct and 256 upsampled, as eval_pusht.py).
+--latent-actions-path: a model trained on learned actions (scripts/actions/como_actions.py action dir). Its actions are
+inferred by the frozen action model from the 4 real frames of each clip, so each action has seen the frame it leads to.
 References: copy_last (frame 0 repeated), tokenizer_recon (the 4 real frames encoded + decoded), resize_ceiling (256
 only: the 128 ground truth bicubic-upsampled, the cap of a 128px model at 256), nanowm (if --nanowm-npz: NanoWM's own predictions from
 experiments/pusht_nanowm/nanowm_rescore_{modal.py,local.sh}; use predictions_f16.npz).
@@ -36,7 +38,8 @@ from evaluation.nanowm import (ENVS, NUM_FRAMES, RESOLUTIONS, Metrics, area_resi
                                nanowm_val_order, print_tables, reference_tables, resize_bt, score_nanowm_npz, summarise,
                                to_chw01, upsample)
 from evaluation.rollout import rollout
-from utils.utils import find_latest_checkpoint, load_videotokenizer_from_checkpoint, load_dynamics_from_checkpoint
+from utils.utils import (find_latest_checkpoint, load_videotokenizer_from_checkpoint, load_dynamics_from_checkpoint,
+                         load_latent_actions_from_checkpoint)
 from utils.inference_utils import default_num_steps
 
 
@@ -71,6 +74,8 @@ def main():
     p.add_argument('--val-h5', help='default data/<env>_val_frames.h5')
     p.add_argument('--run-dir', help='results dir holding the tokenizer + dynamics checkpoints (latest step of each)')
     p.add_argument('--video-tokenizer-path'); p.add_argument('--dynamics-path')
+    p.add_argument('--latent-actions-path', help='action dir of a model trained on learned actions: actions inferred from the '
+                   'real frames instead of the ground-truth ones')
     p.add_argument('--copy-only', action='store_true', help='no model: copy-last + resize ceiling (+ --nanowm-npz) only')
     p.add_argument('--nanowm-npz', help="NanoWM's predictions (experiments/pusht_nanowm/nanowm_rescore_*) to score alongside")
     p.add_argument('--num-clips', type=int, default=256)
@@ -128,7 +133,13 @@ def main():
         # as stored), 128 -> INTER_AREA (convert_pusht.py / --size 128 --resize area), else bilinear from the 256
         x = {256: (gt[256] * 255).round() / 255, 128: gt[128]}.get(size)
         x = resize_bt(gt[256], size, 'bilinear') if x is None else x  # [B, T, C, S, S] in [0, 1]
-        pred, recon = rollout(tok, dyn, x.to(device) * 2 - 1, n_context=1, actions=torch.from_numpy(actions).to(device),
+        if args.latent_actions_path:  # learned actions of the real transitions t -> t + 5 env steps: [B, T - 1, A], standardised
+            lam, _ = load_latent_actions_from_checkpoint(args.latent_actions_path, device)
+            model_actions = torch.cat([lam.encode(x[i:i + args.batch_size].to(device) * 2 - 1).float()
+                                       for i in range(0, len(x), args.batch_size)])
+        else:
+            model_actions = torch.from_numpy(actions).to(device)  # [B, T - 1, 10] ground truth
+        pred, recon = rollout(tok, dyn, x.to(device) * 2 - 1, n_context=1, actions=model_actions,
                               num_steps=args.num_steps, temperature=args.temperature, batch_size=args.batch_size)
         # [B, T, C, S, S] in [0, 1]; scored as is at its own resolution, bicubic-upsampled above it, INTER_AREA below it
         for res in RESOLUTIONS:

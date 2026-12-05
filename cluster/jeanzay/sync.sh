@@ -15,7 +15,8 @@ set -euo pipefail
 
 SRC="$(cd "${1:-$(dirname "$0")/../..}" && pwd)"
 NAME="$(basename "$SRC")"
-WORK="$(ssh jeanzay 'bash -lc "echo \$WORK"')"  # $WORK only exists in a login shell
+# $WORK only exists in a login shell, and it follows the account's default project: idrenv points it at ehr
+WORK="$(ssh jeanzay 'bash -lc "eval \"\$(idrenv -d ehr)\"; echo \$WORK"')"
 RUN="$WORK/runs/$NAME"
 DATA="$WORK/tinyworlds_data"
 INPUT_RESULTS="$WORK/tinyworlds_results"
