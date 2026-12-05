@@ -8,7 +8,8 @@
   compare : several eval runs (each saved with --save-predictions) side by side on N windows where Link moves (judge
             box and motion box both present), evenly spaced: target, target crop, each run's predicted crop with its
             judge-box LPIPS and motion-weighted PSNR; a header row holds each run's summary link metrics.
-            --still-walks <score json>: the windows where Link walks with the camera still, instead.
+            --groups <score json>: n windows of each Link group (standing, moving walks, still walks), evenly spaced
+            in time, instead.
             --worst: the first run's n worst windows by judge-box LPIPS instead (where it loses Link), and prints each
             run's mean judge-box LPIPS on them and how many of its own n worst windows are among them.
 
@@ -192,13 +193,21 @@ def compare_sheet(args, font):
             res = json.load(f)
         runs.append((res, np.load(path.replace('.json', '_pred.npz'))['pred']))  # pred [N, H, W, C] uint8
     win = runs[0][0]['windows']
-    if args.still_walks:
-        with open(args.still_walks) as f:
-            frames_t = set(next(iter(json.load(f).values()))['still_walking_t'])  # frame t of each still-walk window
-        ids = [i for i, (_, s) in enumerate(eval_windows(runs[0][0])) if s + (CONTEXT - 1) * SKIP in frames_t]
-        ids = sorted(ids, key=lambda i: -runs[0][0]['windows']['judge_box_lpips'][i])  # the first run's worst first
-        for label, (res, _) in zip(args.labels, runs):
-            print(f"{label}: judge LPIPS on the {len(ids)} still-walk windows {np.mean([res['windows']['judge_box_lpips'][i] for i in ids]):.3f}")
+    sections = None  # --groups: [(group name, its windows)], one titled block of rows per group
+    if args.groups:
+        with open(args.groups) as f:
+            score = next(iter(json.load(f).values()))
+        frame_t = [s + (CONTEXT - 1) * SKIP for _, s in eval_windows(runs[0][0])]
+        sections = []
+        for g in args.group_names:
+            own = [i for i, t in enumerate(frame_t) if t in set(score[f'{g}_t'])]  # in time order
+            picks = [own[k] for k in np.unique(np.linspace(0, len(own) - 1, min(args.n, len(own))).round().astype(int))]
+            sections.append((g, picks))
+            for label, (res, _) in zip(args.labels, runs):
+                lp = res['windows']['judge_box_lpips']
+                print(f'{g}: {label} judge LPIPS {np.mean([lp[i] for i in picks]):.3f} on the {len(picks)} shown, '
+                      f'{np.mean([lp[i] for i in own]):.3f} on all {len(own)}')
+        ids = [i for _, picks in sections for i in picks]
     elif args.worst:
         ids = worst_windows(runs[0][0], args.n)
         for label, (res, _) in zip(args.labels, runs):
@@ -213,9 +222,9 @@ def compare_sheet(args, font):
     zoom = lambda img, b: np.kron(img[b[0]:b[0] + BOX, b[1]:b[1] + BOX], np.ones((4, 4, 1), np.uint8))  # 32 -> 128 px
     fmt = lambda v, d: '-' if v is None else f'{v:.{d}f}'
     rows_are = [f'{args.labels[0]}\'s', f'{args.n} worst by judge', 'LPIPS; crop ='] if args.worst else ['Link moves; crop =']
-    if args.still_walks:
-        rows_are = ['Link walks, camera still', f'({len(ids)} windows, the first', 'run\'s worst first); crop =']
-    header = [text_tile([f"{len(win['psnr'])} test windows,", '32 Euler steps', '', 'below:' if args.worst or args.still_walks else 'below: windows where',
+    if sections:
+        rows_are = ['windows of each group,', 'evenly spaced in time;', 'crop =']
+    header = [text_tile([f"{len(win['psnr'])} test windows,", '32 Euler steps', '', 'below:' if args.worst or sections else 'below: windows where',
                          *rows_are, 'judge box, 4x'], font),
               text_tile(['target (real frame)', '', f"judge box n = {runs[0][0]['n_link_windows']['judge_box']}",
                          f"motion box n = {runs[0][0]['n_link_windows']['motion_box']}"], font)]
@@ -225,7 +234,11 @@ def compare_sheet(args, font):
                                  f"judge FID    {fmt(m['judge_box_fid'], 1)}", f"motion LPIPS {fmt(m['motion_box_lpips'], 3)}",
                                  f"motion FID   {fmt(m['motion_box_fid'], 1)}", f"motion PSNR  {fmt(m['motion_psnr'], 2)}"], font))
     rows = [header]
+    starts = {} if not sections else {picks[0]: f"{g.replace('_', ' ')}: {len(picks)} of its {len(score[g + '_t'])} windows"
+                                      for g, picks in sections}
     for j, i in enumerate(ids):
+        if i in starts:
+            rows.append([text_tile([starts[i]], font, size=(128 * (2 + len(runs)), 12))])
         b = jbox[j].tolist()
         t = u8(target[j])
         row = [tile(t, [(b, GREEN)], f'window {i}', font), tile(zoom(t, b), [], 'target', font)]
@@ -247,8 +260,9 @@ def main():
     p.add_argument('--k', type=int, default=6, help='examples: best and worst windows shown')
     p.add_argument('--evals', nargs='+', help='compare: eval_next_frame.py jsons, each next to its <stem>_pred.npz')
     p.add_argument('--labels', nargs='+', help='compare: one run name per json')
-    p.add_argument('--still-walks', help="compare: rows = the still-walk windows (Link walks, camera still) listed in this score "
-                                         "file (experiments/small_action/dynamics_score.py --out)")
+    p.add_argument('--groups', help='compare: rows = n windows of each Link group (standing, moving walks, still walks), read from '
+                                    'this score file (experiments/small_action/dynamics_score.py --out)')
+    p.add_argument('--group-names', nargs='+', default=['standing', 'moving_walking', 'still_walking'], help='--groups: which, in order')
     p.add_argument('--worst', action='store_true', help="compare: rows = the first run's n worst windows by judge-box LPIPS")
     args = p.parse_args()
     font = ImageFont.load_default(size=11)
