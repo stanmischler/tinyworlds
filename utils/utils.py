@@ -352,7 +352,8 @@ def flow_dynamics_kwargs(cfg, action_dim):
                       action_dropout_prob=cfg.get('action_dropout_prob', 0.0),
                       motion_loss_per_sample=cfg.get('motion_loss_per_sample', False),
                       dropout=cfg.get('dropout', 0.0), action_token=cfg.get('action_token', False),
-                      context_noise_max=cfg.get('context_noise_max', 0.0))
+                      context_noise_max=cfg.get('context_noise_max', 0.0),
+                      rope=cfg.get('rope', False), loss_space=cfg.get('fm_loss_space', 'v'))
     return kwargs
 
 
