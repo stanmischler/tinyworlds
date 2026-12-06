@@ -20,6 +20,7 @@ focal_gamma: 1.0           # flow loss: a token counts (its error / the window's
 error_weight: 1.0          # clean-frame loss: a pixel counts 1 + this * its change after the shift / the pair's mean; strip pixels 1
 clean_weight: 1.0          # weight of the clean-frame loss; 0 = off (the guess is not decoded)
 contrastive_weight: 0.0001
+clean_trains_decoder: true # latent sides: false = the clean-frame loss still trains the predictor and the action encoder, not the decoder
 cut_action_gradient: false # latent actions only: true = the action encoder reads the latents without gradient
 temperature: 0.1
 window_fraction: 0.5       # share of the windows cut to 96 px, the cut following the shift

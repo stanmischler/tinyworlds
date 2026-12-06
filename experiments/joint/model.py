@@ -111,7 +111,7 @@ def all_pixels_in_token(mask):
 class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
                  kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
-                 clean_weight=1.0, cut_action_gradient=False):
+                 clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
@@ -119,6 +119,7 @@ class JointModel(nn.Module):
         self.actions_from_latents = side == 'latent_latent_actions'
         self.error_weight, self.contrastive_weight, self.temperature = error_weight, contrastive_weight, temperature
         self.cut_action_gradient = cut_action_gradient  # latent actions: the action encoder reads the latents detached
+        self.clean_trains_decoder = clean_trains_decoder  # False: the clean-frame loss goes through the decoder without updating it
         self.clean_weight = clean_weight  # 0: no clean-frame loss, so no prediction loss reaches the tokenizer's decoder
 
         if self.in_pixels:
@@ -139,9 +140,13 @@ class JointModel(nn.Module):
         # frames: [B, T, 3, H, W] in [-1, 1], already aligned -> the flow transformer's tokens [B, T, P, L], without tokenizer noise
         return self.tokenizer.encode(frames)
 
-    def frames_of(self, tokens):
-        # tokens: [B, T, P, L] -> frames [B, T, 3, H, W]
-        return self.tokenizer.decode(tokens)
+    def frames_of(self, tokens, train_decoder=True):
+        # tokens: [B, T, P, L] -> frames [B, T, 3, H, W]. train_decoder False: the same frames, computed with the decoder's weights
+        # detached, so a loss on them still reaches the tokens but does not update the decoder
+        if train_decoder:
+            return self.tokenizer.decode(tokens)
+        weights = {name: w.detach() for name, w in self.tokenizer.decoder.named_parameters()}
+        return torch.func.functional_call(self.tokenizer.decoder, weights, (tokens * self.tokenizer.latent_scale,))
 
     def query_outputs(self, frame_t, frame_next):
         # a pair as pixels [B, 3, H, W] x 2 -> the action encoder's query outputs [B, Q, E]. Used by the contrastive branches, whose
@@ -215,7 +220,8 @@ class JointModel(nn.Module):
         #    own clean-frame output, except under noise level 0.05, the flow model's t_eps, where it is pulled towards the noised frame.)
         if self.clean_weight > 0:
             context = z[:, :-1].detach()  # [B, T-1, P, L]
-            guess = self.frames_of(torch.cat([context, z_guess[:, None].to(context.dtype)], 1))[:, -1]  # [B, 3, H, W]
+            guess = self.frames_of(torch.cat([context, z_guess[:, None].to(context.dtype)], 1),
+                                   train_decoder=self.in_pixels or self.clean_trains_decoder)[:, -1]  # [B, 3, H, W]
             clean = weighted_mse(guess, target, clean_frame_weights(aligned_t, target, scored, strip, self.error_weight))
         else:
             clean = torch.zeros((), device=frames.device)
