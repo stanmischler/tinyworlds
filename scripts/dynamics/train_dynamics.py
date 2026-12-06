@@ -49,6 +49,10 @@ def main():
     if not run_root:
         run_root, _ = prepare_pipeline_run_root(base_cwd=os.getcwd())
     stage_dir, checkpoints_dir, visualizations_dir = prepare_stage_dirs(run_root, 'dynamics')
+    if args.checkpoint == 'auto':  # newest checkpoint of this run, or a fresh start (jobs chained past a time limit)
+        from utils.utils import EMA_CHECKPOINT, STATE, newest_checkpoint
+        required = (STATE, EMA_CHECKPOINT) if args.dynamics_type == 'flow' else (STATE,)  # the EMA is written last
+        args.checkpoint = newest_checkpoint(checkpoints_dir, 'dynamics', required)
     if is_main:
         print(f"Dynamics Training")
         print(f"Results will be saved in {stage_dir}")
@@ -130,8 +134,11 @@ def main():
     assert not (args.correction and args.fm_loss != 'v'), 'correction is only wired for the velocity loss'
     assert args.fm_loss == 'v' or (args.dynamics_type == 'flow' and not args.fm_random_context and args.fm_source != 'bridge'), \
         'the frequency loss needs dynamics_type flow, no fm_random_context (x1_hat is the last frame of the full window), no bridge'
-    assert args.token_loss == 'mse' or (args.dynamics_type == 'flow' and not args.fm_random_context), \
-        'token_loss needs dynamics_type flow and no fm_random_context (the moving mask is for the last frame of the full window)'
+    # with fm_random_context only the error-weighted loss without a strip is allowed: it needs no mask, so it does not
+    # care which frame is predicted (the moving mask and the strip are those of the last frame of the full window)
+    plain_focal = args.token_loss == 'focal' and not args.focal_exclude_scroll_strip and not args.focal_strip_clip
+    assert args.token_loss == 'mse' or (args.dynamics_type == 'flow' and (not args.fm_random_context or plain_focal)), \
+        'token_loss needs dynamics_type flow, and with fm_random_context only focal without a strip (the moving mask is for the last frame of the full window)'
     assert args.dynamics_type != 'biflow' or args.action_dropout_prob == 0, 'Bi-flow has no action dropout'
     assert not (args.token_shift or args.focal_exclude_scroll_strip) or (
         args.dynamics_type in ('flow', 'regression') and args.fm_source != 'bridge' and not args.fm_random_context), \

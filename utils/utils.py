@@ -201,6 +201,14 @@ def save_training_state(model, optimizer, scheduler, config, checkpoints_dir, pr
     return ckpt_path
 
 
+def newest_checkpoint(checkpoints_dir, prefix, required=(STATE,)):
+    """Newest complete checkpoint dir <prefix>_step_N of a run (the one `checkpoint: auto` resumes from), or None.
+    A checkpoint is complete when every file of `required` is there: state.pt is written after the weights and the optimizer."""
+    steps = [int(d.rsplit('_', 1)[1]) for d in os.listdir(checkpoints_dir) if d.startswith(f'{prefix}_step_')
+             and all(os.path.exists(os.path.join(checkpoints_dir, d, f)) for f in required)]
+    return os.path.join(checkpoints_dir, f'{prefix}_step_{max(steps)}') if steps else None
+
+
 def _load_checkpoint_files(checkpoint_path):
     """-> (model state dict, state.pt dict, its config dict or {})."""
     import torch

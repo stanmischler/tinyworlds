@@ -105,7 +105,7 @@ own outputs & 32.74 & 24.10 & \best{21.09} & \best{18.38} & 0.375 & \pr{60} & co
 
 % ---------------------------------------------------------------------------
 \newpage
-\section*{Push-T (128 px, ground-truth actions)}
+\section*{Push-T (128 px)}
 NanoWM protocol: 21 val episodes, 256 clips, 1 real frame $\to$ 3 predicted autoregressively. NanoWM predictions re-scored with our scorer (validated against theirs).
 
 \noindent\begin{tabular}{l c c l c l c c c l N}
@@ -113,6 +113,7 @@ NanoWM protocol: 21 val episodes, 256 clips, 1 real frame $\to$ 3 predicted auto
 -- & -- & -- & -- & -- & copy last frame & 26.59 & 0.950 & 0.056 & -- & baseline \\
 -- & -- & -- & ground truth & -- & NanoWM-B/2 (100k) & \best{35.10} & \best{0.985} & \best{0.009} & -- & external reference \\
 FSQ temporal & 42.84 & 0.996 & ground truth & -- & MaskGIT, 30k & 34.54 & 0.983 & 0.018 & \pr{8} & FID 26.0 vs 9.0 \\
+continuous per-frame KL-VAE & \best{54.85} & \best{0.999} & CoMo-Tok, full $z$ (4 numbers) & -- & flow matching, 100k & 36.28 & 0.987 & 0.010 & \pr{61} & learned actions read from the real future frames, not like-for-like; FID 10.1 \\
 \bottomrule
 \end{tabular}
 
