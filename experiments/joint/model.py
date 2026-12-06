@@ -111,13 +111,14 @@ def all_pixels_in_token(mask):
 class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
                  kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
-                 clean_weight=1.0):
+                 clean_weight=1.0, cut_action_gradient=False):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
         self.in_pixels = side == 'pixel'
         self.actions_from_latents = side == 'latent_latent_actions'
         self.error_weight, self.contrastive_weight, self.temperature = error_weight, contrastive_weight, temperature
+        self.cut_action_gradient = cut_action_gradient  # latent actions: the action encoder reads the latents detached
         self.clean_weight = clean_weight  # 0: no clean-frame loss, so no prediction loss reaches the tokenizer's decoder
 
         if self.in_pixels:
@@ -199,9 +200,10 @@ class JointModel(nn.Module):
             mean = self.tokenizer._bottleneck(encoded)[1]  # [B, T, P, L] the latents without their sampling noise
             z = mean / self.tokenizer.latent_scale  # unit RMS, what tokenizer.encode returns
 
-        # 3. the action, from the last pair. On latents its gradient reaches the tokenizer's encoder; on pixels nothing does
+        # 3. the action, from the last pair. On latents its gradient reaches the tokenizer's encoder (unless cut); on pixels nothing does
         if self.actions_from_latents:
-            a = self.action_encoder(z[:, -2], z[:, -1])  # [B, A]
+            z_read = z.detach() if self.cut_action_gradient else z
+            a = self.action_encoder(z_read[:, -2], z_read[:, -1])  # [B, A]
         else:
             a = self.action_encoder(aligned_t, target)  # [B, A]
 

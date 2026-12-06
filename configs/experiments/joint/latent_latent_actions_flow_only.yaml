@@ -1,6 +1,0 @@
-# As latent_latent_actions.yaml, without the clean-frame loss.
-#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
-#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/latent_latent_actions_flow_only.yaml
-run_name: joint_latent_latent_actions_flow_only
-side: latent_latent_actions
-clean_weight: 0.0
