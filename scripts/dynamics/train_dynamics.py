@@ -13,7 +13,7 @@ from einops import rearrange
 from utils.wandb_utils import (
     init_wandb, log_training_metrics, log_learning_rate, log_system_metrics, finish_wandb, log_action_distribution
 )
-from utils.scheduler_utils import create_cosine_scheduler
+from utils.scheduler_utils import create_cosine_scheduler, create_constant_scheduler
 from utils.utils import (
     readable_timestamp,
     save_training_state,
@@ -155,15 +155,24 @@ def main():
     assert args.sampled_loss_weight == 0 or args.fm_loss == 'v', 'the sampled-frame loss is added to the velocity loss only'
     assert 0 < args.sampled_loss_grad_steps <= args.sampled_loss_steps, 'sampled_loss_grad_steps must be in 1..sampled_loss_steps'
     assert args.sampled_loss_target in ('endpoint', 'clean_guess'), 'sampled_loss_target: endpoint or clean_guess'
+    assert not args.context_remake or (
+        args.dynamics_type == 'flow' and args.fm_source == 'noise' and args.fm_loss == 'v' and args.context_noise_max == 0
+        and args.sampled_loss_weight == 0 and args.token_shift == 0 and not (args.correction or args.fm_random_context)), \
+        'context_remake needs a flow model from noise with the velocity loss only (no context noise / sampled-frame loss / token shift / correction / random context)'
+    # the remake windows start at every frame of the clip: their actions are read per row from the loader, an action model
+    # would have to encode clips longer than the ones it was trained on
+    assert not args.context_remake or (args.use_actions and (args.action_file or use_gt_actions)), \
+        'context_remake needs actions from the loader (action_file or action_source gt)'
     if is_flow:
         dynamics_model = build_flow_dynamics(vars(args), conditioning_dim if args.use_actions else 0).to(args.device)
     else:
         dynamics_model = DynamicsModel(**maskgit_dynamics_kwargs(vars(args), conditioning_dim)).to(args.device)
     if args.init_weights:
-        # fine-tune (STA-61): start from another run's weights (EMA if saved), fresh optimizer/scheduler/step
+        # fine-tune: start from another run's weights (EMA if saved), fresh optimizer/scheduler/step;
+        # init_online_weights: its trained weights instead (the EMA copy below then starts from its EMA weights)
         from utils.utils import EMA_CHECKPOINT, MODEL_CHECKPOINT
         src = os.path.join(args.init_weights, EMA_CHECKPOINT)
-        src = src if os.path.exists(src) else os.path.join(args.init_weights, MODEL_CHECKPOINT)
+        src = src if os.path.exists(src) and not args.init_online_weights else os.path.join(args.init_weights, MODEL_CHECKPOINT)
         sd = torch.load(src, map_location=args.device, weights_only=True)
         sd = {k.replace('_orig_mod.', '').replace('module.', ''): v for k, v in sd.items()}
         missing, unexpected = dynamics_model.load_state_dict(sd, strict=False)
@@ -188,9 +197,11 @@ def main():
         ema_model = copy.deepcopy(raw_dynamics).eval()
         for p in ema_model.parameters():
             p.requires_grad = False
-        if args.checkpoint:
+        ema_source = args.checkpoint or (args.init_weights if args.init_online_weights else None)  # a resume comes first
+        if ema_source:
             from utils.utils import EMA_CHECKPOINT
-            ema_ckpt = os.path.join(args.checkpoint, EMA_CHECKPOINT)
+            ema_ckpt = os.path.join(ema_source, EMA_CHECKPOINT)
+            assert args.checkpoint or os.path.exists(ema_ckpt), f'init_online_weights: no EMA weights in {args.init_weights}'
             if os.path.exists(ema_ckpt):
                 ema_model.load_state_dict(torch.load(ema_ckpt, map_location=args.device, weights_only=True))
 
@@ -224,8 +235,12 @@ def main():
     from utils.optimizer_utils import create_optimizer
     optimizers = create_optimizer(dynamics_model, args)
 
-    # cosine scheduler for lr warmup and AMP grad scaler
-    schedulers = [create_cosine_scheduler(opt, args.n_updates) for opt in optimizers]
+    # lr schedule: warm-up then cosine over n_updates, or warm-up then constant (constant_lr_warmup_steps). The schedule is
+    # rebuilt from the config; a resume restores its step count below, so it continues where it stopped
+    if args.constant_lr_warmup_steps is None:
+        schedulers = [create_cosine_scheduler(opt, args.n_updates) for opt in optimizers]
+    else:
+        schedulers = [create_constant_scheduler(opt, args.constant_lr_warmup_steps) for opt in optimizers]
 
     # resume: restore optimizer/scheduler state and continue from the saved step (weights were loaded above)
     start_step = 0
@@ -275,7 +290,8 @@ def main():
     _, _, training_loader, _, _ = load_data_and_data_loaders(
         dataset=args.dataset, 
         batch_size=args.batch_size_per_gpu,
-        num_frames=args.context_length,
+        # context_remake: T - 1 more frames before the trained window, so that each of its context frames has a full context
+        num_frames=2 * args.context_length - 1 if args.context_remake else args.context_length,
         distributed=dist_setup['is_distributed'],
         rank=dist_setup['device_mesh'].get_rank() if dist_setup['device_mesh'] is not None else 0,
         world_size=dist_setup['world_size'],
@@ -349,6 +365,12 @@ def main():
                 x, gt_actions = next(train_iter)
 
             x = x.to(args.device, non_blocking=True)  # [batch_size, seq_len, channels, height, width]
+            if args.context_remake:
+                # clip of 2T - 1 frames: the first T are read by the remake only; the last T are the trained window, from
+                # here on a normal sample (latents, masks, preview)
+                T = args.context_length
+                early_latents = video_tokenizer.encode(x[:, :T])  # [B, T, P, L] frames 0 .. T-1, encoded as one clip
+                x = x[:, T - 1:]  # [B, T, C, H, W] frames T-1 .. 2T-2, encoded below as one clip
 
             # get video tokens for batch
             if args.continuous_latents:
@@ -388,6 +410,15 @@ def main():
                         if k in extra:
                             extra[k] = shift_token_mask(extra[k], shifts, grid)
                     extra['loss_mask'] = inside & extra.get('loss_mask', inside)
+
+            if args.context_remake:
+                # the two encoded clips share frame T-1: the early clip's latent is kept (its last, as a sample's target)
+                clip_latents = torch.cat([early_latents, video_latents[:, 1:]], dim=1)  # [B, 2T-1, P, L]
+                # actions of the whole clip, one per row; the trained window keeps its own, as a normal sample
+                clip_actions, quantized_actions = quantized_actions, quantized_actions[:, T - 1:]  # [B, 2T-2, A], [B, T-1, A]
+                with train_ctx:
+                    # trained weights (not the EMA), outside compile / DDP: no gradient, so nothing to synchronise
+                    video_latents = raw_dynamics.remake_context(clip_latents, clip_actions)  # [B, T, P, L] remade context, real last frame
 
             # predict masked frame latents with dynamics model (masking in dynamics model)
             with train_ctx:
