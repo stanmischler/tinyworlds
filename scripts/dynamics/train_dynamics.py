@@ -133,6 +133,10 @@ def main():
     assert args.token_loss == 'mse' or (args.dynamics_type == 'flow' and not args.fm_random_context), \
         'token_loss needs dynamics_type flow and no fm_random_context (the moving mask is for the last frame of the full window)'
     assert args.dynamics_type != 'biflow' or args.action_dropout_prob == 0, 'Bi-flow has no action dropout'
+    assert args.fm_loss_space in ('v', 'x'), f"fm_loss_space must be 'v' or 'x', got {args.fm_loss_space}"
+    assert not (args.rope or args.fm_loss_space == 'x') or args.dynamics_type == 'flow', 'rope / fm_loss_space x need dynamics_type flow'
+    assert args.fm_loss_space == 'v' or (args.fm_loss == 'v' and args.sampled_loss_weight == 0), \
+        'fm_loss_space x replaces the velocity loss: no frequency loss, no sampled-frame loss'
     assert not (args.token_shift or args.focal_exclude_scroll_strip) or (
         args.dynamics_type in ('flow', 'regression') and args.fm_source != 'bridge' and not args.fm_random_context), \
         'token_shift / focal_exclude_scroll_strip need dynamics_type flow or regression, no bridge, no fm_random_context (loss mask of the last frame)'
@@ -463,6 +467,8 @@ def main():
         # wandb logging
         if args.use_wandb and is_main:
             log_dict = {'train/loss': loss.item() * args.gradient_accumulation_steps}  # undo the accumulation scaling
+            if args.fm_loss_space == 'x':  # train/loss is a clean-frame error here: log the plain velocity error too
+                log_dict['train/velocity_mse'] = mask_positions[2]['velocity_mse'].item()
             if args.fm_loss != 'v' or args.correction or args.sampled_loss_weight > 0:
                 log_dict.update({f'train/{k}': v[-1] for k, v in loss_terms.items() if v})
             if args.correction:
