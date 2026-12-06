@@ -13,20 +13,24 @@ Outputs (in --out-dir):
                                                              leads from kept frame k to k+1; zeros past the episode end)
                          episode_index int32   [N]
                          step_index    int32   [N]           env step of the frame
+  pusht_test_frames.h5 the shipped val split in the training layout (same size, frame_interval and 10-D actions): the
+                       held-out file of the trainers' test curves and of the action model's val batch
   pusht_val_frames.h5  the shipped val split at native 224px and every env step, for scripts/eval/eval_pusht.py
                          frames        uint8   [N, 224, 224, 3]
                          rel_actions   float32 [N, 2]        rel_actions/100, NOT normalised
                          episode_index, step_index           as above
-  Both carry a seq_lengths dataset and attrs action_mean / action_std (per dim of rel_actions/100, over the valid train steps; std + 1e-6 as
+  All carry a seq_lengths dataset and attrs action_mean / action_std (per dim of rel_actions/100, over the valid train steps; std + 1e-6 as
   NanoWM), frame_interval and action_scale.
 
 Usage (repo root):
     python scripts/data/convert_pusht.py --raw-dir data/pusht_noise          # downloads + unzips if --raw-dir is missing
     python scripts/data/convert_pusht.py --raw-dir data/pusht_noise --limit-episodes 50 --out-dir /tmp/pusht   # smoke
+    python scripts/data/convert_pusht.py --test-from-val   # pusht_test_frames.h5 from the pusht_val_frames.h5 on disk
 On Modal (no 23 GB upload from the laptop):  modal run scripts/infra/modal_train.py::convert_pusht
 """
 
 import argparse
+import json
 import os
 import pickle
 import time
@@ -133,8 +137,40 @@ def write_split(out_path, split_dir, seq_lengths, rel, step, size, mean, std, wo
     os.replace(out_path + '.part', out_path)
 
 
+def write_test_from_val(val_path, out_path, size):
+    """pusht_val_frames.h5 (native frames, every env step, raw actions) -> the same episodes in the training layout:
+    every FRAME_INTERVAL-th frame resized to `size`, the 5 z-scored actions that lead to the next kept frame as one 10-D row."""
+    with h5py.File(val_path, 'r') as src, h5py.File(out_path + '.part', 'w') as dst:
+        mean, std = src.attrs['action_mean'], src.attrs['action_std']
+        keep = np.flatnonzero(src['step_index'][:] % FRAME_INTERVAL == 0)  # [n] rows of the kept frames
+        episode = src['episode_index'][:]  # [N]
+        frames = np.stack([cv2.resize(src['frames'][r], (size, size), interpolation=cv2.INTER_AREA) for r in keep])
+        rel = src['rel_actions'][:]  # [N, 2]
+        actions = np.zeros((len(keep), FRAME_INTERVAL, 2), dtype=np.float32)  # zeros past the episode end, as the train file
+        for k, r in enumerate(keep):
+            steps = np.arange(r, min(r + FRAME_INTERVAL, len(rel)))
+            steps = steps[episode[steps] == episode[r]]
+            actions[k, :len(steps)] = (rel[steps] - mean) / std
+        dst.create_dataset('frames', data=frames, chunks=(min(64, len(keep)), size, size, 3), compression='lzf')
+        dst.create_dataset('actions', data=actions.reshape(len(keep), FRAME_INTERVAL * 2))
+        dst.create_dataset('episode_index', data=episode[keep])
+        dst.create_dataset('step_index', data=src['step_index'][:][keep])
+        dst.create_dataset('seq_lengths', data=src['seq_lengths'][:])
+        for key in ('action_mean', 'action_std', 'action_scale', 'source'):
+            dst.attrs[key] = src.attrs[key]
+        dst.attrs['frame_interval'] = FRAME_INTERVAL
+        # one block of rows [start, end) per episode: the held-out windows (evaluation/windows.py) stay inside an episode
+        cuts = np.flatnonzero(np.diff(episode[keep]) != 0) + 1
+        bounds = [0, *cuts.tolist(), len(keep)]
+        dst.attrs['test_blocks_local'] = json.dumps([list(b) for b in zip(bounds[:-1], bounds[1:])])
+    os.replace(out_path + '.part', out_path)
+    print(f'{out_path}: {len(keep)} frames of {len(np.unique(episode))} episodes')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--test-from-val', action='store_true', help='only derive pusht_test_frames.h5 from an existing '
+                   'pusht_val_frames.h5 in --out-dir (no raw data needed)')
     p.add_argument('--raw-dir', default='data/pusht_noise')
     p.add_argument('--out-dir', default='data')
     p.add_argument('--size', type=int, default=128, help='training resolution')
@@ -143,6 +179,9 @@ def main():
     p.add_argument('--skip-train', action='store_true')
     args = p.parse_args()
 
+    if args.test_from_val:
+        write_test_from_val(os.path.join(args.out_dir, 'pusht_val_frames.h5'), os.path.join(args.out_dir, 'pusht_test_frames.h5'), args.size)
+        return
     ensure_raw(args.raw_dir)
     os.makedirs(args.out_dir, exist_ok=True)
     train_dir, train_len, train_rel = load_split(args.raw_dir, 'train')
@@ -157,6 +196,7 @@ def main():
 
     write_split(os.path.join(args.out_dir, 'pusht_val_frames.h5'), val_dir, val_len, val_rel,
                 step=1, size=None, mean=mean, std=std, workers=args.workers, actions_mode='raw')
+    write_test_from_val(os.path.join(args.out_dir, 'pusht_val_frames.h5'), os.path.join(args.out_dir, 'pusht_test_frames.h5'), args.size)
     if not args.skip_train:
         n = args.limit_episodes or len(train_len)
         write_split(os.path.join(args.out_dir, 'pusht_frames.h5'), train_dir, train_len[:n], train_rel[:n],

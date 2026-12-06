@@ -64,6 +64,7 @@ TEST_H5 = {
     'ZELDA_TRAIN': 'data/zelda_test_frames.h5',
     'ZELDA_MORE_TRAIN': 'data/zelda_test_frames.h5',
     'BIGFISH': 'data/bigfish_test_frames.h5',   # scripts/data/convert_procgen.py: row groups spread over Procgen's test split
+    'PUSHT': 'data/pusht_test_frames.h5',       # scripts/data/convert_pusht.py: the 21 validation episodes, training layout
 }
 
 # multi-file video datasets (datasets.MultiVideoH5Dataset): base (h5, frame_skip, load_start_index) as the *_TRAIN game

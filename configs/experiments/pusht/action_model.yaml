@@ -1,0 +1,50 @@
+# "pusht action model": contrastive CoMo on Push-T (128 px), one action vector of 4 numbers per frame pair, learned from
+# the frozen per-frame KL tokenizer's hidden features (2x2 merged -> 256 tokens x 1024), encoded live per batch.
+# A pair is two consecutive rows of the .h5 = 5 environment steps. No action label is read: the .h5 files record the
+# true actions, which only scripts/eval/action_vs_true.py reads, after training.
+# Merged on top of configs/como/zelda.yaml (the CoMo recipe: MSE + 0.004 InfoNCE, Adam, lr 1e-4 -> 1e-5, batch 256):
+#   python scripts/actions/train_como.py --config configs/como/zelda.yaml,configs/experiments/pusht/action_model.yaml
+# Choices, against the Bigfish file (configs/como/bigfish.yaml):
+#   - 4 numbers, not 8: the true action has 2; 4 leaves room for a linear read-out and little room for the next frame
+#   - the decoder sees frame t only (Bigfish: t-1 and t): with two frames it could continue the agent's move from its
+#     speed, and the action would carry only what is left
+#   - InfoNCE on (Bigfish: off): the positive is the move over two rows, the negative the reversed move
+#   - no button supervision, no oversampling: the agent moves in almost every pair (median 5.8 px, 9% under 2 px)
+run_name: pusht_action_model
+
+train_h5: data/pusht_frames.h5          # scripts/data/convert_pusht.py, 474k frames; pairs never cross an episode
+test_h5: data/pusht_test_frames.h5      # the 21 validation episodes in the same layout: the val batch
+train_features:
+test_features:
+start_index: 0
+gap: 1                 # consecutive rows = 5 environment steps
+jitter: 1              # InfoNCE positive: the action of t -> t+2 rows (forward only at gap 1)
+
+features: tokenizer
+live_features: true
+tokenizer_path: results/pusht_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_99000
+tokenizer_feature: hidden
+history: 0
+merge: 2
+
+frame_size: 128
+patch_size: 4          # decoder patches: 32x32 tokens
+n_queries: 1           # one action vector ...
+latent_dim: 4          # ... of 4 numbers
+idm_dim: 256
+idm_depth: 4
+idm_heads: 8
+idm_mlp: 1024
+dec_dim: 256
+dec_depth: 6
+dec_heads: 8
+dec_mlp: 1024
+
+n_updates: 100000      # about 54 passes over the 474k pairs at batch 256
+ckpt_interval: 10000
+val_interval: 1000
+judge: false           # the action judge is Zelda-only
+
+contrastive_weight: 0.004
+decoder_frames: 1
+checkpoint: auto       # a restarted job resumes from the newest checkpoint of this run

@@ -1,0 +1,42 @@
+# "pusht dynamics": the latent flow-matching recipe of "bigfish dynamics" (../bigfish/dynamics.yaml: 12 blocks, 256
+# wide, flow v-prediction, fm_shift 3, EMA .999, error-weighted loss gamma 1, lr 1e-3 cosine, global batch 64, 100k
+# steps) on Push-T. Inputs, both frozen: "pusht tokenizer" (step 99,000) and "pusht action model" (step 100,000) as 4
+# numbers per frame pair, precomputed once and standardised with the training pairs' mean/std:
+#   python scripts/actions/como_actions.py --live --como-ckpt results/pusht_action_model/como/checkpoints/como_step_100000 \
+#       --out-dir results/pusht_action_model_actions --splits pusht,pusht_test --fit-split pusht --fit-inside-episodes \
+#       --start-index 0 --gap 1 --k 16
+# One change from Bigfish, fm_random_context: each batch keeps 1, 2 or 3 context frames, so the model also predicts
+# from a single frame (the NanoWM protocol starts from one real frame).
+batch_size_per_gpu: 16    # global batch 64 = 16 x 4 GPUs; set batch_size_per_gpu=64/N on the command line for N GPUs
+gradient_accumulation_steps: 1
+n_updates: 100000
+learning_rate: 0.001
+log_interval: 2000        # checkpoint + sampled-prediction PNG
+
+use_actions: true
+
+embed_dim: 256
+num_heads: 8
+hidden_dim: 512
+num_blocks: 12
+
+dynamics_type: flow
+fm_pred: v
+fm_shift: 3.0
+fm_random_context: true
+qk_norm: true
+ema_decay: 0.999
+seed: 0
+
+token_loss: focal         # error-weighted loss: mean(sg((e / per-sample mean e)^focal_gamma) * e)
+focal_gamma: 1.0
+focal_exclude_scroll_strip: false   # still camera: nothing is revealed at the edges
+
+video_tokenizer_path: results/pusht_tokenizer/video_tokenizer/checkpoints/video_tokenizer_step_99000
+latent_actions_path: results/pusht_action_model_actions_full   # action dir: mean/std of the training pairs' actions
+action_file: data/pusht_como_z.npy                              # raw action per .h5 row (row t: frames t -> t+1)
+
+test_eval_h5: data/pusht_test_frames.h5
+test_eval_interval: 5000  # held-out curve, for watching only; report numbers come from eval_nanowm.py at 32 steps
+
+checkpoint:
