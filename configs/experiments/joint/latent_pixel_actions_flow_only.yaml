@@ -1,0 +1,7 @@
+# As latent_pixel_actions.yaml, without the clean-frame loss and with a tokenizer that settles in the first quarter of the run.
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/latent_pixel_actions_flow_only.yaml
+run_name: joint_latent_pixel_actions_flow_only
+side: latent_pixel_actions
+clean_weight: 0.0
+tokenizer_steps: 50000

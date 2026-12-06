@@ -18,6 +18,7 @@ kl_weight: 1.0e-6      # the tokenizer's KL term
 fm_shift: 3.0              # more training steps at high noise
 focal_gamma: 1.0           # flow loss: a token counts (its error / the window's mean error)^gamma; strip tokens at most 1
 error_weight: 1.0          # clean-frame loss: a pixel counts 1 + this * its change after the shift / the pair's mean; strip pixels 1
+clean_weight: 1.0          # weight of the clean-frame loss; 0 = off (the guess is not decoded)
 contrastive_weight: 0.0001
 temperature: 0.1
 window_fraction: 0.5       # share of the windows cut to 96 px, the cut following the shift
@@ -44,6 +45,7 @@ flow_lr: 1.0e-3
 action_lr: 1.0e-4
 action_lr_floor: 0.1
 tokenizer_lr: 2.0e-4
+tokenizer_steps: 0         # > 0: the tokenizer's cosine runs over these first steps, then its rate stays at 1%
 flow_clip: 1.0
 action_clip: 0.5
 tokenizer_clip: 1.0

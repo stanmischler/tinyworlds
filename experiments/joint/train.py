@@ -4,7 +4,7 @@ Frames and shift tables sit on the GPU, so a step is a gather + the model; no da
 One optimiser, one group of weights per part, each with the learning rate and schedule it had when trained alone:
     flow transformer   1e-3, cosine with 5% warm-up down to 1%      (the staged dynamics)
     action encoder     1e-4, linear down to 10%                     (the staged action model)
-    tokenizer          2e-4, cosine with 5% warm-up down to 1%      (the staged tokenizer)
+    tokenizer          2e-4, cosine with 5% warm-up down to 1%      (the staged tokenizer); over tokenizer_steps if set, then flat
 The flow transformer keeps an averaged copy of its weights (EMA), which sampling uses.
 
 Every ckpt_interval steps: a checkpoint, then a sheet of sampled next frames and their PSNR on a few held-out dev windows.
@@ -52,6 +52,9 @@ def optimiser_and_schedule(model, cfg):
     # -> (AdamW with one or two groups per part, its scheduler, {part: its weights} for the gradient clip)
     cosine = lambda step: cosine_with_warmup(step, warmup_steps=int(0.05 * cfg.n_updates), total_steps=cfg.n_updates, min_lr=0.01)  # noqa: E731
     linear = lambda step: max(cfg.action_lr_floor, 1 - step / cfg.n_updates)  # noqa: E731
+    # the tokenizer may run its whole cosine in its first tokenizer_steps and then stay at 1%, so the flow transformer's target settles
+    tok_steps = cfg.get('tokenizer_steps') or cfg.n_updates
+    tok_cosine = lambda step: cosine_with_warmup(min(step, tok_steps), warmup_steps=int(0.05 * tok_steps), total_steps=tok_steps, min_lr=0.01)  # noqa: E731
     lr = {'flow': cfg.flow_lr, 'action': cfg.action_lr, 'tokenizer': cfg.tokenizer_lr}
     groups, schedules, weights = [], [], {}
     for name, part in parts_of(model).items():
@@ -63,7 +66,7 @@ def optimiser_and_schedule(model, cfg):
             split = [(decay, 0.01), (no_decay, 0.0)]
         for params, weight_decay in split:
             groups.append({'params': params, 'lr': lr[name], 'betas': BETAS[name], 'weight_decay': weight_decay})
-            schedules.append(linear if name == 'action' else cosine)
+            schedules.append({'action': linear, 'tokenizer': tok_cosine}.get(name, cosine))
     opt = torch.optim.AdamW(groups)
     return opt, torch.optim.lr_scheduler.LambdaLR(opt, schedules), weights
 

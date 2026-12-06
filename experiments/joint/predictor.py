@@ -23,7 +23,7 @@ MODEL_KEYS = ('side', 'action_dim', 'latent_dim', 'tokenizer_blocks', 'flow_bloc
 
 
 def model_kwargs(cfg):
-    return {k: cfg[k] for k in MODEL_KEYS}
+    return {**{k: cfg[k] for k in MODEL_KEYS}, 'clean_weight': cfg.get('clean_weight', 1.0)}  # older checkpoints have no clean_weight
 
 
 def shifts_onto_next(frames):

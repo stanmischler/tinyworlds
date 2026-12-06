@@ -14,7 +14,7 @@ frame (experiments/small_action/shift.py), then, for half of the windows, the sa
     z^       = noised next z + noise level * v^                (one-step guess of the clean next z)
     x^       = TokenizerDecoder(z^)                            (pixel side: the patches put back)
 
-    loss = flow loss(v^, v) + clean-frame loss(x^, next frame) + reconstruction(tokenizer) + 1e-4 * contrastive(a)
+    loss = flow loss(v^, v) + clean_weight * clean-frame loss(x^, next frame) + reconstruction(tokenizer) + 1e-4 * contrastive(a)
 
 Gradient rule: a loss never moves its own target or the predictor's context, but it flows back through the action. So the flow
 transformer reads z detached; on the latent-action side the action encoder reads z with gradient, which is the only path from the
@@ -110,13 +110,15 @@ def all_pixels_in_token(mask):
 
 class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
-                 kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1):
+                 kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
+                 clean_weight=1.0):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
         self.in_pixels = side == 'pixel'
         self.actions_from_latents = side == 'latent_latent_actions'
         self.error_weight, self.contrastive_weight, self.temperature = error_weight, contrastive_weight, temperature
+        self.clean_weight = clean_weight  # 0: no clean-frame loss, so no prediction loss reaches the tokenizer's decoder
 
         if self.in_pixels:
             self.tokenizer = PixelPatches(PATCH)  # no weights: a frame <-> its 4x4 pixel patches, 48 numbers per token
@@ -209,10 +211,13 @@ class JointModel(nn.Module):
 
         # 5. the one-step guess of the clean next frame, in pixels, against the next frame. (Pixel side: the guess is the transformer's
         #    own clean-frame output, except under noise level 0.05, the flow model's t_eps, where it is pulled towards the noised frame.)
-        context = z[:, :-1].detach()  # [B, T-1, P, L]
-        guess = self.frames_of(torch.cat([context, z_guess[:, None].to(context.dtype)], 1))[:, -1]  # [B, 3, H, W]
-        clean = weighted_mse(guess, target, clean_frame_weights(aligned_t, target, scored, strip, self.error_weight))
+        if self.clean_weight > 0:
+            context = z[:, :-1].detach()  # [B, T-1, P, L]
+            guess = self.frames_of(torch.cat([context, z_guess[:, None].to(context.dtype)], 1))[:, -1]  # [B, 3, H, W]
+            clean = weighted_mse(guess, target, clean_frame_weights(aligned_t, target, scored, strip, self.error_weight))
+        else:
+            clean = torch.zeros((), device=frames.device)
 
         nce = self.contrastive_loss(a, x_t, x_next, x_near, s, s_near, window)
-        return {'loss': flow + clean + recon + self.contrastive_weight * nce,
+        return {'loss': flow + self.clean_weight * clean + recon + self.contrastive_weight * nce,
                 'flow': flow, 'clean': clean, 'recon': recon, 'nce': nce, 'a': a}
