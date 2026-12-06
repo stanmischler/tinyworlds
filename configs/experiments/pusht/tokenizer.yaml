@@ -4,7 +4,8 @@
 batch_size_per_gpu: 64
 gradient_accumulation_steps: 1
 n_updates: 100000
-learning_rate: 0.0002
+learning_rate: 0.00005    # 4x below the Bigfish recipe: at 2e-4 the run reached 45.8 dB held-out at step 5000, then one update
+                          # collapsed it to a constant image (21.5 dB) and it never recovered; the loss is tiny on these flat frames
 log_interval: 3000        # checkpoint + reconstruction PNG every 3000 steps; the last checkpoint is step 99000
 context_length: 4         # frames per clip (per-frame tokenizer: only the batch size in frames)
 
