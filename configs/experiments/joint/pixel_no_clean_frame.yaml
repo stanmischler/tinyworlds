@@ -1,0 +1,6 @@
+# As pixel.yaml, with one change: no clean-frame loss (weight 0), so the flow loss is the only prediction loss.
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_no_clean_frame.yaml
+run_name: joint_pixel_no_clean_frame
+side: pixel
+clean_weight: 0.0
