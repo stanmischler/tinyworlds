@@ -154,7 +154,12 @@ def main():
         model.load_state_dict(torch.load(f'{ck}/model_state_dict.pt', map_location=device, weights_only=True))
         flow_ema.load_state_dict(torch.load(f'{ck}/{EMA_FILE}', map_location=device, weights_only=True))
         state = torch.load(f'{ck}/state.pt', map_location='cpu', weights_only=False)
+        config_lrs = list(sched.base_lrs)
         opt.load_state_dict(state['opt']), sched.load_state_dict(state['sched'])
+        # this config's learning rates, not the saved ones (the same unless the config changed: a restart with a new rate)
+        sched.base_lrs = config_lrs
+        for group, base_lr, factor in zip(opt.param_groups, config_lrs, sched.lr_lambdas):
+            group['initial_lr'], group['lr'] = base_lr, base_lr * factor(sched.last_epoch)
         step0 = state['step'] + 1
         gen.manual_seed(seed_at(step0))
         if first:

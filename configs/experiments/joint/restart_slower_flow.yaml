@@ -1,0 +1,6 @@
+# As pixel_no_clean_frame.yaml, restarted from its step-20000 checkpoint (copied into this run's folder), with one change: flow-transformer learning rate 1e-3 -> 3e-4.
+#   test queue, 8 H100, stopped by the 50 min time limit at about step 30000
+run_name: restart_slower_flow
+side: pixel
+clean_weight: 0.0
+flow_lr: 3.0e-4

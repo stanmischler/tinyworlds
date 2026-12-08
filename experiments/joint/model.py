@@ -111,7 +111,7 @@ def all_pixels_in_token(mask):
 class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
                  kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
-                 clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True):
+                 clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True, focal_cap=None):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
@@ -133,7 +133,7 @@ class JointModel(nn.Module):
         # latents: velocity prediction with a velocity loss. Pixels: clean-frame prediction, the loss still on the velocity
         self.flow = FlowDynamicsModel((FRAME, FRAME), PATCH, embed_dim, num_heads, hidden_dim, flow_blocks, latent_dim=token_dim,
                                       conditioning_dim=action_dim, fm_pred='x' if self.in_pixels else 'v', fm_shift=fm_shift,
-                                      round_latents=False, token_loss='focal', focal_gamma=focal_gamma)
+                                      round_latents=False, token_loss='focal', focal_gamma=focal_gamma, focal_cap=focal_cap)
 
     # ------------------------------------------------------------------ the pieces, shared by training and sampling
     def tokens(self, frames):

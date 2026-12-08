@@ -39,7 +39,7 @@ class FlowDynamicsModel(nn.Module):
                  t_eps=0.05, round_latents=True, fm_source="noise", fm_source_noise=0.0, noise_cond=False, random_context=False,
                  bridge_loss="stabilised", bridge_t_max=0.999, bridge_delta=1e-4, correction=False, correction_weight=1.0,
                  token_loss="mse", token_loss_weight=1.0, topk_frac=0.05, focal_gamma=1.0, action_dropout_prob=0.0,
-                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0):
+                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0, focal_cap=None):
         super().__init__()
         # context noise (GameNGen-style noise augmentation, fm_source "noise" only): in training each context frame is
         # mixed with Gaussian noise as the predicted frame is, (1 - s) x + s eps, s ~ U(0, context_noise_max) per frame and
@@ -52,6 +52,8 @@ class FlowDynamicsModel(nn.Module):
         assert token_loss == "mse" or fm_source != "bridge", 'token_loss needs fm_source "noise" or "copy"'
         self.token_loss, self.token_loss_weight = token_loss, float(token_loss_weight)
         self.topk_frac, self.focal_gamma = float(topk_frac), float(focal_gamma)
+        # focal_cap: the largest focal weight a token may get (None = no cap), so one badly predicted token cannot dominate a batch
+        self.focal_cap = None if focal_cap is None else float(focal_cap)
         # motion_loss_per_sample: the moving-token term is each sample's mean error over its moving tokens, averaged over
         # the samples that have any (False = pooled over the batch, so the samples with the most motion dominate)
         self.motion_loss_per_sample = bool(motion_loss_per_sample)
@@ -200,6 +202,8 @@ class FlowDynamicsModel(nn.Module):
             rest = valid if strip_mask is None else valid * (~strip_mask).float()  # [B, P] tokens the mean is taken over
             e_mean = (rest * e).sum(1, keepdim=True) / rest.sum(1, keepdim=True).clamp_min(1)  # [B, 1]
             w = (e / e_mean.clamp_min(1e-8)).pow(self.focal_gamma).detach()  # [B, P]
+            if self.focal_cap is not None:
+                w = w.clamp(max=self.focal_cap)  # [B, P]
             if strip_mask is not None:
                 w = torch.where(strip_mask, w.clamp(max=1.0), w)  # [B, P]
             return (valid * w * e).sum() / valid.sum().clamp_min(1)
