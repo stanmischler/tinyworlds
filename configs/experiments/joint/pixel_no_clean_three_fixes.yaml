@@ -1,0 +1,14 @@
+# As pixel_no_clean_frame.yaml (flow loss + 1e-4 InfoNCE, no clean-frame loss), with three changes against its crash:
+#   consistent_target: below noise 0.05 the target velocity is divided like the prediction, so a perfect guess has no loss (as JiT)
+#   flow_beta2 0.95: the flow transformer's Adam beta2 (was 0.999, as JiT)
+#   action_lr 3e-5 (was 1e-4), still a straight line down to 10%: a restart at this rate from step 20000 ran past the crash zone
+# plus the live-weight probe every 500 steps and the largest gradient per log line (logging only)
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_no_clean_three_fixes.yaml ckpt_interval=5000
+run_name: joint_pixel_no_clean_three_fixes
+side: pixel
+clean_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 3.0e-5
+probe_interval: 500
