@@ -111,7 +111,8 @@ def all_pixels_in_token(mask):
 class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
                  kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
-                 clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True, focal_cap=None):
+                 clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True, focal_cap=None,
+                 consistent_target=False):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
@@ -133,7 +134,8 @@ class JointModel(nn.Module):
         # latents: velocity prediction with a velocity loss. Pixels: clean-frame prediction, the loss still on the velocity
         self.flow = FlowDynamicsModel((FRAME, FRAME), PATCH, embed_dim, num_heads, hidden_dim, flow_blocks, latent_dim=token_dim,
                                       conditioning_dim=action_dim, fm_pred='x' if self.in_pixels else 'v', fm_shift=fm_shift,
-                                      round_latents=False, token_loss='focal', focal_gamma=focal_gamma, focal_cap=focal_cap)
+                                      round_latents=False, token_loss='focal', focal_gamma=focal_gamma, focal_cap=focal_cap,
+                                      consistent_target=consistent_target)
 
     # ------------------------------------------------------------------ the pieces, shared by training and sampling
     def tokens(self, frames):
@@ -179,11 +181,12 @@ class JointModel(nn.Module):
             q_neg = self.query_outputs(cut(shift_frames(x_next, -s), -s), cut(x_t, -s))
         return info_nce(a, self.action_encoder.merge(q_pos), self.action_encoder.merge(q_neg), self.temperature)
 
-    def forward(self, frames, shifts, x_near, s_near, window=None):
+    def forward(self, frames, shifts, x_near, s_near, window=None, noise_level=None):
         # frames: [B, T, 3, H, W] in [-1, 1], 3 past frames then the next frame, as stored (not aligned)
         # shifts: [B, T-1, 2] the measured shift (dy, dx) of each past frame onto the next frame
         # x_near: [B, 3, H, W] a stored frame just before or after the next frame, s_near [B, 2] its shift from frame t (contrastive positive)
         # window: None, or the jitter of each sample's 96 px window [B, 2] long (small_action/train.py window_jitter; WHOLE = not cut)
+        # noise_level: None = the flow draws a noise level per sample; a number = that level for all (the live-weight probe)
         T = frames.shape[1]
         x_t, x_next, s = frames[:, -2], frames[:, -1], shifts[:, -1]
         corner = window_corner(s, window) if window is not None else None
@@ -214,7 +217,8 @@ class JointModel(nn.Module):
 
         # 4. flow matching on the next frame's tokens. z enters detached: the flow losses never move their target or context
         _, (z_guess, _, _), flow = self.flow(z.detach(), conditioning=self.conditioning(a, T),
-                                             loss_mask=all_pixels_in_token(scored), strip_mask=any_pixel_in_token(strip))
+                                             loss_mask=all_pixels_in_token(scored), strip_mask=any_pixel_in_token(strip),
+                                             noise_level=noise_level)
 
         # 5. the one-step guess of the clean next frame, in pixels, against the next frame. (Pixel side: the guess is the transformer's
         #    own clean-frame output, except under noise level 0.05, the flow model's t_eps, where it is pulled towards the noised frame.)

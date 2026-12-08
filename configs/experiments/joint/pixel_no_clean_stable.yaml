@@ -1,0 +1,12 @@
+# As pixel_no_clean_frame.yaml (flow loss + 1e-4 InfoNCE, no clean-frame loss), with two changes against its crash, both as JiT does:
+#   consistent_target: below noise 0.05 the target velocity is divided like the prediction, so a perfect guess has no loss
+#   flow_beta2 0.95: the flow transformer's Adam beta2 (was 0.999)
+# plus the live-weight probe every 500 steps and the largest gradient per log line (logging only, training unchanged)
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_no_clean_stable.yaml ckpt_interval=5000
+run_name: joint_pixel_no_clean_stable
+side: pixel
+clean_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+probe_interval: 500

@@ -64,8 +64,10 @@ def optimiser_and_schedule(model, cfg):
         else:  # the dynamics and the tokenizer decay their weight matrices by 0.01, not their biases and norms
             decay, no_decay = _split_decay_params(part)
             split = [(decay, 0.01), (no_decay, 0.0)]
+        # flow_beta2: the flow transformer's Adam beta2 (0.95 forgets old gradient sizes faster, so a sudden spike gets a smaller step)
+        betas = (BETAS['flow'][0], cfg.get('flow_beta2', BETAS['flow'][1])) if name == 'flow' else BETAS[name]
         for params, weight_decay in split:
-            groups.append({'params': params, 'lr': lr[name], 'betas': BETAS[name], 'weight_decay': weight_decay})
+            groups.append({'params': params, 'lr': lr[name], 'betas': betas, 'weight_decay': weight_decay})
             schedules.append({'action': linear, 'tokenizer': tok_cosine}.get(name, cosine))
     opt = torch.optim.AdamW(groups)
     return opt, torch.optim.lr_scheduler.LambdaLR(opt, schedules), weights
@@ -93,6 +95,21 @@ def heldout_check(model, flow_ema, device, path, n_windows, num_steps, batch=32)
     model.train()
     Image.fromarray(((torch.cat(rows, 1) + 1) * 127.5).round().byte().permute(1, 2, 0).cpu().numpy()).save(path)
     return {'heldout_psnr': torch.cat(psnr).mean().item(), 'heldout_copy_psnr': torch.cat(copy_psnr).mean().item()}
+
+
+PROBE_LEVELS = (0.02, 0.05, 0.1, 0.3, 0.7)  # noise levels of the live-weight probe
+
+
+@torch.no_grad()
+def live_probe(model, probe, seed=0):
+    # the flow loss of the live (not averaged) weights on a fixed batch at fixed noise levels and fixed noise -> {probe_s<level>: loss}.
+    # The averaged weights the held-out check uses can hide a live model that is going wrong (it did before each crash)
+    out = {}
+    with torch.random.fork_rng(devices=[probe[0].device] if probe[0].is_cuda else []):
+        for level in PROBE_LEVELS:
+            torch.manual_seed(seed)
+            out[f'probe_s{level}'] = model(*probe, noise_level=level)['flow'].item()
+    return out
 
 
 def main():
@@ -194,6 +211,13 @@ def main():
 
     tick = time.time()
     window_gen = torch.Generator().manual_seed(seed_at(step0) + 10 ** 6)  # its own stream, as the action model's trainer
+    # probe_interval: every so many steps, the live-weight probe (0 = off); its batch is drawn once, the same on every relaunch
+    probe = None
+    if first and cfg.get('probe_interval'):
+        probe_gen = torch.Generator().manual_seed(cfg.seed + 123)
+        window_p, onto_p, x_near_p, s_near_p = sample_windows(frames, shifts, starts, pools, cfg, probe_gen, device, 32, pair_gaps)
+        probe = (window_p, onto_p, x_near_p, s_near_p)  # whole frames, no window cut
+    grad_max = {}  # the largest gradient norm of each part since the last log line (a spike between two lines still shows)
     model.train()
     for step in range(step0, cfg.n_updates + 1):
         opt.zero_grad(set_to_none=True)
@@ -203,6 +227,7 @@ def main():
             out = net(window, onto, x_near, s_near, window=jitter)
         out['loss'].backward()
         grad_norm = {name: torch.nn.utils.clip_grad_norm_(params, clip[name]).item() for name, params in weights.items()}
+        grad_max = {name: max(g, grad_max.get(name, 0.0)) for name, g in grad_norm.items()}
         opt.step()
         sched.step()
         if first:  # every process holds the same weights after a step; one averaged copy is enough
@@ -213,9 +238,16 @@ def main():
             rec = {'step': step, **{k: out[k].item() for k in ('loss', 'flow', 'clean', 'recon', 'nce')},
                    'a_std': out['a'].float().std(0).mean().item(),  # spread of the 8 numbers over the batch: near 0 = the action collapsed
                    **{f'grad_{name}': g for name, g in grad_norm.items()},
+                   **({f'grad_max_{name}': g for name, g in grad_max.items()} if probe is not None else {}),
                    'lr_flow': opt.param_groups[0]['lr'], 'it_s': cfg.log_interval / max(time.time() - tick, 1e-6) if step > step0 else 0.0}
             if jitter is not None:
                 rec['window_share'] = (jitter[:, 0] != WHOLE).float().mean().item()
+            if probe is not None and step % cfg.probe_interval == 0:
+                model.eval()
+                with amp():
+                    rec.update(live_probe(model, probe))
+                model.train()
+            grad_max = {}
             if device.startswith('cuda'):
                 rec['mem_gb'] = torch.cuda.max_memory_allocated() / 2 ** 30
             tick = time.time()
