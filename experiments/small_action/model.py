@@ -110,9 +110,11 @@ class ActionEncoder(nn.Module):
     both feature maps and their difference. Q learned queries go through the transformer with the tokens, then a learned
     weight per query merges them into one action."""
 
-    def __init__(self, action_dim, stem_dim=128, dim=256, depth=4, heads=8, mlp=1024, n_queries=8, n_tokens=1024, noisy=False):
+    def __init__(self, action_dim, stem_dim=128, dim=256, depth=4, heads=8, mlp=1024, n_queries=8, n_tokens=1024, noisy=False,
+                 hide_border=True):
         super().__init__()
         self.n_queries, self.action_dim = n_queries, action_dim
+        self.hide_border = hide_border  # True: the outer 12 px are greyed before the stem (Zelda's on-screen display); False: whole frames
         self.stem = ConvStem(stem_dim)
         self.proj = nn.Linear(3 * stem_dim, dim)
         self.queries = nn.Parameter(torch.zeros(1, n_queries, dim))
@@ -127,7 +129,8 @@ class ActionEncoder(nn.Module):
 
     def tokens(self, aligned, later):
         # -> [B, Q + 1024, E]: queries first, position embedding added
-        f_a, f_b = self.stem(hide_margin(aligned)), self.stem(hide_margin(later))  # [B, 1024, D] x 2
+        hide = hide_margin if self.hide_border else (lambda x: x)
+        f_a, f_b = self.stem(hide(aligned)), self.stem(hide(later))  # [B, 1024, D] x 2
         tokens = self.proj(torch.cat([f_a, f_b, f_b - f_a], -1))  # [B, 1024, E]
         queries = self.queries.expand(tokens.shape[0], -1, -1)  # [B, Q, E]
         return torch.cat([queries, tokens], 1) + self.pos

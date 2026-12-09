@@ -4,6 +4,8 @@
   2. the gradient rule: which losses reach which part, per side
   3. the strip stays in both prediction losses at weight 1 at most; a cut window is scored inside the window only
   4. a training step and a sampled frame have the right shapes on the three sides
+  5. Push-T: a pair window with zero shifts is left as it is, the flow loss alone reaches both parts, InfoNCE is skipped,
+     and hide_border=False lets the action encoder see the border
 """
 
 import torch
@@ -91,8 +93,30 @@ def check_shapes():
     print('4. shapes: ok')
 
 
+def check_pusht():
+    from experiments.joint.pusht import predict_pair
+    from experiments.small_action.shift import shift_frames
+    pair = torch.rand(2, 2, 3, 128, 128) * 2 - 1
+    assert torch.allclose(shift_frames(pair[:, 0], torch.zeros(2, 2)), pair[:, 0], atol=1e-5)  # a zero shift moves nothing
+    torch.manual_seed(0)
+    model = JointModel('pixel', action_dim=4, contrastive_weight=0.0, clean_weight=0.0, consistent_target=True, hide_border=False, **SMALL)
+    torch.nn.init.normal_(model.flow.output_mlp.weight, std=0.02)
+    out = model(pair, torch.zeros(2, 1, 2), None, None)  # no contrastive pair
+    assert out['a'].shape == (2, 4) and out['nce'] == 0 and out['clean'] == 0 and torch.equal(out['loss'], out['flow'])
+    assert reaches(out['loss'], model.flow) and reaches(out['loss'], model.action_encoder)
+    border = pair.clone()
+    border[:, 1, :, :4] = -border[:, 1, :, :4]  # a change in the outer 12 px only
+    for hide, changes in ((False, True), (True, False)):
+        model.action_encoder.hide_border = hide
+        a, b = model.window_action(pair), model.window_action(border)
+        assert (not torch.allclose(a, b)) == changes, hide
+    assert predict_pair(model.eval(), model.flow, pair, num_steps=2).shape == (2, 3, 128, 128)
+    print('5. Push-T pairs: ok')
+
+
 if __name__ == '__main__':
     check_summed_shifts()
     check_gradient_rule()
     check_masks_and_weights()
     check_shapes()
+    check_pusht()

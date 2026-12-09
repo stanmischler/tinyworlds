@@ -1,0 +1,26 @@
+# The joint pixel model on Push-T, flow loss only. Merged over base.yaml; every value not set here is the Zelda joint pixel run's.
+# Against pixel_no_clean_three_fixes.yaml (Zelda):
+#   data: Push-T pairs (frame t, frame t+1), 5 env steps apart, inside one episode, drawn uniformly; no shift, no crop, no focus pool
+#   one context frame (the window is the pair), the action read from the pair
+#   4 action numbers (as the Push-T three-stage run), whole frames for the action encoder (no greyed border)
+#   no InfoNCE (and, as there, no clean-frame loss)
+#   held-out check every 1000 steps up to step 10000, then every 5000
+# Kept from Zelda (the three fixes against the crash): consistent target below noise 0.05, flow Adam beta2 0.95, action lr 3e-5
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pusht_flow_only.yaml
+run_name: joint_pixel_pusht_flow_only
+side: pixel
+dataset: pusht
+train_h5: data/pusht_frames.h5
+window_fraction: 0.0
+action_dim: 4
+hide_border: false
+clean_weight: 0.0
+contrastive_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 3.0e-5
+probe_interval: 500
+ckpt_interval: 5000
+early_ckpt_until: 10000
+early_ckpt_interval: 1000

@@ -1,4 +1,5 @@
-"""Train a joint model (experiments/joint/model.py) on the 5 h Zelda mix, from scratch, in one run.
+"""Train a joint model (experiments/joint/model.py) on the 5 h Zelda mix, or on Push-T (dataset: pusht, experiments/joint/pusht.py),
+from scratch, in one run.
 
 Frames and shift tables sit on the GPU, so a step is a gather + the model; no dataloader (as experiments/small_action/train.py).
 One optimiser, one group of weights per part, each with the learning rate and schedule it had when trained alone:
@@ -28,6 +29,7 @@ from omegaconf import OmegaConf
 from PIL import Image
 
 from evaluation.windows import load_window_batch, to_model_range
+from experiments.joint import pusht
 from experiments.joint.data import sample_windows, starts_with_past
 from experiments.joint.model import JointModel
 from experiments.joint.predictor import EMA_FILE, align, eval_parts, model_kwargs, predict_next
@@ -112,6 +114,25 @@ def live_probe(model, probe, seed=0):
     return out
 
 
+def zelda_data(cfg, device, first):
+    # -> frames uint8 [N, H, W, C] and shifts [N, 3, 2] on the device, the drawable rows t, the batch pools, the pair gaps [N]
+    with h5py.File(cfg.train_h5, 'r') as f:
+        frames = torch.from_numpy(f['frames'][:cfg.get('frame_limit') or None]).to(device)  # uint8 [N, H, W, C]
+    table = np.load(cfg.train_shifts)
+    assert 'pair_gap' in table.files and tuple(table['gaps']) == (3, 4, 5), 'the 5 h shift table of experiments/small_action/five_hours.py'
+    shifts = torch.from_numpy(np.nan_to_num(table['shifts'].astype(np.float32))).to(device)  # [N, 3, 2]
+    pair_gaps = torch.from_numpy(table['pair_gap'].astype(np.int64)).to(device)  # [N] stored rows between the frames of a pair
+    starts, _, limit, n_kept = drawable_starts(cfg, table)
+    starts = starts[starts < len(frames) - 8]  # only matters under frame_limit (smoke runs)
+    starts = starts_with_past(starts, cfg.train_h5, len(table['shifts']), table['pair_gap'], cfg.start_index)
+    assert not np.isnan(table['shifts'][starts][:, [0, 2]]).any(), f'{cfg.train_shifts} lacks the shifts of some contrastive positives'
+    pools = batch_pools(cfg, starts, table['shifts'])
+    if first:
+        print(f'{len(frames)} frames; {n_kept} pairs kept (MSE after the shift <= {limit:.5f}), {len(np.unique(starts))} with their past frames', flush=True)
+        print('batch: ' + ', '.join(f'{share:.2f} from {len(pool)} {name} draws' for name, pool, share in pools), flush=True)
+    return frames, starts, pools, pair_gaps, shifts
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--config', required=True, help='yaml, or comma-separated yamls merged left to right')
@@ -139,21 +160,17 @@ def main():
     os.makedirs(ckpt_dir, exist_ok=True)
     os.makedirs(viz_dir, exist_ok=True)
 
-    # ---- data: the action model's pairs, kept when their two earlier frames exist
-    with h5py.File(cfg.train_h5, 'r') as f:
-        frames = torch.from_numpy(f['frames'][:cfg.get('frame_limit') or None]).to(device)  # uint8 [N, H, W, C]
-    table = np.load(cfg.train_shifts)
-    assert 'pair_gap' in table.files and tuple(table['gaps']) == (3, 4, 5), 'the 5 h shift table of experiments/small_action/five_hours.py'
-    shifts = torch.from_numpy(np.nan_to_num(table['shifts'].astype(np.float32))).to(device)  # [N, 3, 2]
-    pair_gaps = torch.from_numpy(table['pair_gap'].astype(np.int64)).to(device)  # [N] stored rows between the frames of a pair
-    starts, _, limit, n_kept = drawable_starts(cfg, table)
-    starts = starts[starts < len(frames) - 8]  # only matters under frame_limit (smoke runs)
-    starts = starts_with_past(starts, cfg.train_h5, len(table['shifts']), table['pair_gap'], cfg.start_index)
-    assert not np.isnan(table['shifts'][starts][:, [0, 2]]).any(), f'{cfg.train_shifts} lacks the shifts of some contrastive positives'
-    pools = batch_pools(cfg, starts, table['shifts'])
-    if first:
-        print(f'{len(frames)} frames; {n_kept} pairs kept (MSE after the shift <= {limit:.5f}), {len(np.unique(starts))} with their past frames', flush=True)
-        print('batch: ' + ', '.join(f'{share:.2f} from {len(pool)} {name} draws' for name, pool, share in pools), flush=True)
+    # ---- data. Push-T: pairs of consecutive rows inside an episode, drawn uniformly, no shift (experiments/joint/pusht.py)
+    on_pusht = cfg.get('dataset', 'zelda') == 'pusht'
+    if on_pusht:
+        frames = pusht.load_frames(cfg.train_h5, device, cfg.get('frame_limit') or 0)  # uint8 [N, H, W, C]
+        starts = pusht.pair_starts(cfg.train_h5, len(frames))  # [M] rows t with t+1 in the same episode
+        draw = lambda g, size: (*pusht.sample_pairs(frames, starts, g, device, size), None, None)  # noqa: E731  no contrastive pair
+        if first:
+            print(f'{len(frames)} frames; {len(starts)} pairs inside episodes', flush=True)
+    else:  # Zelda: the action model's pairs, kept when their two earlier frames exist
+        frames, starts, pools, pair_gaps, shifts = zelda_data(cfg, device, first)
+        draw = lambda g, size: sample_windows(frames, shifts, starts, pools, cfg, g, device, size, pair_gaps)  # noqa: E731
 
     # ---- model, optimiser, averaged flow weights
     model = JointModel(**model_kwargs(cfg)).to(device)
@@ -215,13 +232,12 @@ def main():
     probe = None
     if first and cfg.get('probe_interval'):
         probe_gen = torch.Generator().manual_seed(cfg.seed + 123)
-        window_p, onto_p, x_near_p, s_near_p = sample_windows(frames, shifts, starts, pools, cfg, probe_gen, device, 32, pair_gaps)
-        probe = (window_p, onto_p, x_near_p, s_near_p)  # whole frames, no window cut
+        probe = draw(probe_gen, 32)  # whole frames, no window cut
     grad_max = {}  # the largest gradient norm of each part since the last log line (a spike between two lines still shows)
     model.train()
     for step in range(step0, cfg.n_updates + 1):
         opt.zero_grad(set_to_none=True)
-        window, onto, x_near, s_near = sample_windows(frames, shifts, starts, pools, cfg, gen, device, batch_size, pair_gaps)
+        window, onto, x_near, s_near = draw(gen, batch_size)
         jitter = window_jitter(onto[:, -1], s_near, cfg.window_fraction, window_gen) if cfg.window_fraction else None  # None: nothing cut
         with amp():
             out = net(window, onto, x_near, s_near, window=jitter)
@@ -236,7 +252,7 @@ def main():
 
         if first and step % cfg.log_interval == 0:
             rec = {'step': step, **{k: out[k].item() for k in ('loss', 'flow', 'clean', 'recon', 'nce')},
-                   'a_std': out['a'].float().std(0).mean().item(),  # spread of the 8 numbers over the batch: near 0 = the action collapsed
+                   'a_std': out['a'].float().std(0).mean().item(),  # spread of the action numbers over the batch: near 0 = the action collapsed
                    **{f'grad_{name}': g for name, g in grad_norm.items()},
                    **({f'grad_max_{name}': g for name, g in grad_max.items()} if probe is not None else {}),
                    'lr_flow': opt.param_groups[0]['lr'], 'it_s': cfg.log_interval / max(time.time() - tick, 1e-6) if step > step0 else 0.0}
@@ -257,14 +273,17 @@ def main():
             if wb:
                 wb.log(rec, step=step)
 
-        if first and step > 0 and (step % cfg.ckpt_interval == 0 or step == cfg.n_updates):
+        # early_ckpt_until: up to this step, a checkpoint and the held-out check every early_ckpt_interval steps (a new dataset's first steps)
+        early = step <= cfg.get('early_ckpt_until', 0) and step % cfg.get('early_ckpt_interval', cfg.ckpt_interval) == 0
+        if first and step > 0 and (step % cfg.ckpt_interval == 0 or early or step == cfg.n_updates):
             ck = f'{ckpt_dir}/step_{step}'
             os.makedirs(ck, exist_ok=True)
             torch.save(model.state_dict(), f'{ck}/model_state_dict.pt')
             torch.save(flow_ema.state_dict(), f'{ck}/{EMA_FILE}')
             torch.save({'config': saved_config, 'step': step, 'opt': opt.state_dict(), 'sched': sched.state_dict()}, f'{ck}/state.pt.saving')
             os.replace(f'{ck}/state.pt.saving', f'{ck}/state.pt')  # state.pt appears only once complete: a job killed mid-save resumes from the checkpoint before
-            rec = {'step': step, **heldout_check(model, flow_ema, device, f'{viz_dir}/samples_step_{step}.png', cfg.heldout_windows, cfg.sample_steps)}
+            check = pusht.heldout_check if on_pusht else heldout_check
+            rec = {'step': step, **check(model, flow_ema, device, f'{viz_dir}/samples_step_{step}.png', cfg.heldout_windows, cfg.sample_steps)}
             print('HELDOUT ' + json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + '\n')
             log.flush()

@@ -23,7 +23,8 @@ MODEL_KEYS = ('side', 'action_dim', 'latent_dim', 'tokenizer_blocks', 'flow_bloc
 
 
 def model_kwargs(cfg):
-    newer = {'clean_weight': 1.0, 'cut_action_gradient': False, 'clean_trains_decoder': True, 'focal_cap': None, 'consistent_target': False}  # keys older checkpoints do not have, with the values they trained with
+    newer = {'clean_weight': 1.0, 'cut_action_gradient': False, 'clean_trains_decoder': True, 'focal_cap': None, 'consistent_target': False,
+             'hide_border': True}  # keys older checkpoints do not have, with the values they trained with
     return {**{k: cfg[k] for k in MODEL_KEYS}, **{k: cfg.get(k, default) for k, default in newer.items()}}
 
 

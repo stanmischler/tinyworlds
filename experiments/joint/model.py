@@ -112,7 +112,7 @@ class JointModel(nn.Module):
     def __init__(self, side, action_dim=8, latent_dim=16, tokenizer_blocks=8, flow_blocks=12, embed_dim=256, num_heads=8, hidden_dim=512,
                  kl_weight=1e-6, fm_shift=3.0, focal_gamma=1.0, error_weight=1.0, contrastive_weight=1e-4, temperature=0.1,
                  clean_weight=1.0, cut_action_gradient=False, clean_trains_decoder=True, focal_cap=None,
-                 consistent_target=False):
+                 consistent_target=False, hide_border=True):
         super().__init__()
         assert side in SIDES, side
         self.side, self.action_dim = side, action_dim
@@ -130,7 +130,9 @@ class JointModel(nn.Module):
             self.tokenizer = VideoTokenizer((FRAME, FRAME), PATCH, embed_dim, num_heads, hidden_dim, tokenizer_blocks, latent_dim,
                                             per_frame=False, bottleneck='kl', kl_weight=kl_weight)
             token_dim = latent_dim
-        self.action_encoder = LatentActionEncoder(action_dim, latent_dim) if self.actions_from_latents else ActionEncoder(action_dim)
+        # hide_border (pixel actions): grey the outer 12 px of both frames before the action encoder reads them (False on Push-T)
+        self.action_encoder = (LatentActionEncoder(action_dim, latent_dim) if self.actions_from_latents else
+                               ActionEncoder(action_dim, hide_border=hide_border))
         # latents: velocity prediction with a velocity loss. Pixels: clean-frame prediction, the loss still on the velocity
         self.flow = FlowDynamicsModel((FRAME, FRAME), PATCH, embed_dim, num_heads, hidden_dim, flow_blocks, latent_dim=token_dim,
                                       conditioning_dim=action_dim, fm_pred='x' if self.in_pixels else 'v', fm_shift=fm_shift,
@@ -230,6 +232,7 @@ class JointModel(nn.Module):
         else:
             clean = torch.zeros((), device=frames.device)
 
-        nce = self.contrastive_loss(a, x_t, x_next, x_near, s, s_near, window)
+        # the contrastive branches run only when the loss counts (at weight 0 they would only feed the log; x_near may then be None)
+        nce = self.contrastive_loss(a, x_t, x_next, x_near, s, s_near, window) if self.contrastive_weight > 0 else torch.zeros((), device=frames.device)
         return {'loss': flow + self.clean_weight * clean + recon + self.contrastive_weight * nce,
                 'flow': flow, 'clean': clean, 'recon': recon, 'nce': nce, 'a': a}

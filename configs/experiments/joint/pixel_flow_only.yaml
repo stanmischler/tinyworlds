@@ -1,5 +1,5 @@
 # As pixel.yaml, with two changes: no clean-frame loss and no contrastive loss (both weights 0), so the flow loss is the only loss.
-# The contrastive term is still computed and logged, without effect on training.
+# The contrastive term was computed and logged at weight 0 when this run trained; the code now skips it at weight 0 (logs nce 0).
 #   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
 #       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_flow_only.yaml
 run_name: joint_pixel_flow_only
