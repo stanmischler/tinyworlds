@@ -53,6 +53,9 @@ def main():
     )
     # print("Length of training data:", len(training_data))
     # print("Length of validation data:", len(validation_data))
+    if args.checkpoint == 'auto':  # newest checkpoint of this run, or a fresh start (jobs chained past a time limit)
+        from utils.utils import newest_checkpoint
+        args.checkpoint = newest_checkpoint(checkpoints_dir, 'video_tokenizer')
     # init model and optional ckpt load
     model = VideoTokenizer(**video_tokenizer_kwargs(vars(args))).to(args.device)
     if args.checkpoint:

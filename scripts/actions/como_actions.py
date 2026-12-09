@@ -103,6 +103,8 @@ def main():
     p.add_argument('--fit-split', default='zelda_train', help='split whose z gives mean/std and the k-means centroids')
     p.add_argument('--dataset', default='', help='multi-file train set (datasets.data_utils.MULTI_VIDEO), fitted instead of --fit-split')
     p.add_argument('--start-index', type=int, default=1000, help='fit rows from here on (ZeldaDataset load_start_index)')
+    p.add_argument('--fit-inside-episodes', action='store_true', help='mean/std and k-means from the --fit-split pairs that '
+                   'stay inside one episode (short episodes: 1 row in 25 of Push-T pairs two different episodes)')
     p.add_argument('--gap', type=int, default=4)
     p.add_argument('--k', type=int, default=16)
     p.add_argument('--batch', type=int, default=512)
@@ -137,6 +139,13 @@ def main():
     if a.dataset:
         a.fit_split = a.dataset.lower()
         zs[a.fit_split], fit = dataset_z(idm, a)
+    elif a.fit_inside_episodes:
+        z = zs[a.fit_split]
+        with h5py.File(f'data/{a.fit_split}_frames.h5', 'r') as f:
+            n_file = len(f['frames'])  # segments() needs the whole file (z may be a --limit smoke one)
+        rows = np.concatenate([np.arange(max(s, a.start_index), min(e, len(z)) - a.gap) for s, e in segments(f'data/{a.fit_split}_frames.h5', n_file)
+                               if min(e, len(z)) - a.gap > max(s, a.start_index)])  # pairs (r, r + gap) inside one episode
+        fit = torch.from_numpy(z[rows])  # [M, A]
     else:
         fit = torch.from_numpy(zs[a.fit_split][a.start_index:len(zs[a.fit_split]) - a.gap])  # [M, A] valid pairs only
     mean, std = fit.mean(0), fit.std(0).clamp_min(1e-6)

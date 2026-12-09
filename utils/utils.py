@@ -201,6 +201,14 @@ def save_training_state(model, optimizer, scheduler, config, checkpoints_dir, pr
     return ckpt_path
 
 
+def newest_checkpoint(checkpoints_dir, prefix, required=(STATE,)):
+    """Newest complete checkpoint dir <prefix>_step_N of a run (the one `checkpoint: auto` resumes from), or None.
+    A checkpoint is complete when every file of `required` is there: state.pt is written after the weights and the optimizer."""
+    steps = [int(d.rsplit('_', 1)[1]) for d in os.listdir(checkpoints_dir) if d.startswith(f'{prefix}_step_')
+             and all(os.path.exists(os.path.join(checkpoints_dir, d, f)) for f in required)]
+    return os.path.join(checkpoints_dir, f'{prefix}_step_{max(steps)}') if steps else None
+
+
 def _load_checkpoint_files(checkpoint_path):
     """-> (model state dict, state.pt dict, its config dict or {})."""
     import torch
@@ -344,7 +352,8 @@ def flow_dynamics_kwargs(cfg, action_dim):
                       action_dropout_prob=cfg.get('action_dropout_prob', 0.0),
                       motion_loss_per_sample=cfg.get('motion_loss_per_sample', False),
                       dropout=cfg.get('dropout', 0.0), action_token=cfg.get('action_token', False),
-                      context_noise_max=cfg.get('context_noise_max', 0.0))
+                      context_noise_max=cfg.get('context_noise_max', 0.0),
+                      rope=cfg.get('rope', False), loss_space=cfg.get('fm_loss_space', 'v'))
     return kwargs
 
 

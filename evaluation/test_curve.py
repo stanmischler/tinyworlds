@@ -141,6 +141,9 @@ class TestCurve(HeldOutWindows):
             token_loss = getattr(dyn, 'token_loss', None)
             if token_loss is not None:
                 dyn.token_loss = 'mse'  # plain velocity MSE whatever the training loss, so runs compare
+            loss_space = getattr(dyn, 'loss_space', None)
+            if loss_space is not None:
+                dyn.loss_space = 'v'
             for x in self.batches(device):
                 _, aux, loss = dyn(tok.encode(x), training=True, conditioning=actions.encode(x))  # plain velocity MSE
                 if correction:  # aux = (x1_hat, s, loss terms)
@@ -148,6 +151,8 @@ class TestCurve(HeldOutWindows):
                 loss_sum += loss.item() * x.shape[0]
             if token_loss is not None:
                 dyn.token_loss = token_loss
+            if loss_space is not None:
+                dyn.loss_space = loss_space
 
             torch.manual_seed(seed)
             x = next(self.batches(device, self.image_frames))  # [8, T, C, H, W]

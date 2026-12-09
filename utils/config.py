@@ -304,9 +304,11 @@ class DynamicsConfig:
 	# or "regression" (one-pass MSE regression, same backbone).
 	# The fm_* knobs below only apply to "flow"; qk_norm / ema apply to flow, biflow, edm and regression.
 	dynamics_type: str = "maskgit"
-	fm_pred: str = "v"        # network output: "v" velocity, "x" clean latents (velocity derived); loss is velocity MSE
+	fm_pred: str = "v"        # network output: "v" velocity, "x" clean latents (velocity derived); loss: see fm_loss_space
 	fm_shift: float = 1.0     # SD3 timestep shift toward noise, training and sampling (1.0 = uniform)
 	qk_norm: bool = True      # RMSNorm on queries/keys (flow only)
+	rope: bool = False        # flow only: 2D rotary positions in the spatial attention (models/positional_encoding.py rotary_table)
+	fm_loss_space: str = "v"  # flow only: the loss compares velocities ("v", original) or clean frames ("x" = velocity error times s^2)
 	ema_decay: float = 0.0    # EMA of the weights, saved as ema_state_dict.pt and used for sampling (0 = off)
 	# Copy-last flow (STA-61). dynamics_type "flow" + fm_source "copy" = FlowC2S: the flow starts from the previous frame's
 	# latents + fm_source_noise * N(0, I) instead of N(0, I). dynamics_type "biflow" = Video Bi-flow (two nets, velocity +
@@ -335,6 +337,17 @@ class DynamicsConfig:
 	# Fine-tune init (STA-61): a dynamics checkpoint dir whose weights (EMA if present) initialise the model and its EMA;
 	# optimizer, scheduler and step start fresh (unlike `checkpoint`, which resumes)
 	init_weights: Optional[str] = None
+	# with init_weights, continue a run instead: True = the model starts from the checkpoint's trained weights
+	# (model_state_dict.pt) and its EMA from the checkpoint's EMA weights; False = both start from the EMA weights (before)
+	init_online_weights: bool = False
+	# Learning rate schedule: None = linear warm-up over 5% of n_updates, then cosine down to 1% of learning_rate (before);
+	# N = linear warm-up over N steps, then learning_rate constant
+	constant_lr_warmup_steps: Optional[int] = None
+	# Own outputs as context (flow, fm_source "noise", actions from the loader: action_file or gt): the loader yields clips
+	# of 2 * context_length - 1 frames; the trained window is the last context_length frames, and its context frames are
+	# first remade by the model being trained, one after the other, each from the frames before it, without gradient
+	# (FlowDynamicsModel.remake_context). The loss is the usual one, on the real last frame. False = real context (before)
+	context_remake: bool = False
 	# held-out curve during training (evaluation/test_curve.py, flow dynamics with an action model): test windows scored
 	# every test_eval_interval steps with the EMA weights, logged as test/*; for watching only. test_eval_h5 None = the
 	# dataset's test file (datasets/data_utils.py TEST_H5, *_TRAIN datasets only); test_eval_interval 0 = off;

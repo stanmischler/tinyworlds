@@ -23,6 +23,26 @@ def sincos_1d(L, D, device, dtype):
     pe[:, 1::2] = torch.cos(angles)  # odd indices
     return pe # [L, D]
 
+def rotary_table(grid, head_dim, base=100.0):
+    # 2D rotary positions for a (Hp, Wp) grid of patches, row-major -> cos, sin [P, D/2] for attention heads of width D.
+    # Half of the D/2 rotation angles turn with the patch's row y, half with its column x:
+    #   angle = position * base^(-i / n), i = 0..n-1, n = D/4   (base 100: with D = 32 the slowest angle turns ~0.02 rad per patch)
+    assert head_dim % 4 == 0, f"rotary positions need a head dim divisible by 4, got {head_dim}"
+    Hp, Wp = grid
+    n = head_dim // 4
+    freqs = base ** (-torch.arange(n, dtype=torch.float32) / n)  # [n]
+    y, x = torch.meshgrid(torch.arange(Hp, dtype=torch.float32), torch.arange(Wp, dtype=torch.float32), indexing='ij')
+    angles = torch.cat([y.reshape(-1, 1) * freqs, x.reshape(-1, 1) * freqs], dim=1)  # [P, D/2]
+    return angles.cos(), angles.sin()
+
+
+def rotate(q, cos, sin):
+    # q: [N, H, P, D] queries or keys; cos, sin: [P, D/2]. Each pair (q1_j, q2_j) = (q[..., j], q[..., D/2 + j]) is turned by
+    # its patch's angle j, so the score q_a . k_b depends on the two patches' relative position only
+    q1, q2 = q.chunk(2, dim=-1)  # [N, H, P, D/2] each
+    return torch.cat([q1 * cos - q2 * sin, q1 * sin + q2 * cos], dim=-1)  # [N, H, P, D]
+
+
 def sincos_time(T, D, device, dtype):
     # temporal PE (1d sinusoidal PE across time)
     return sincos_1d(T, D, device, dtype)  # reuse the same 1D builder

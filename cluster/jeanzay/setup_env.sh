@@ -27,12 +27,14 @@ done
 # Weights fetched at run time, with the A100 venv (its torch imports on the login node):
 #   facebook/vit-mae-large: frozen MAE encoder of the CoMo action model (models/como.py)
 #   AlexNet + LPIPS heads, FID Inception: image metrics of the evals
+#   VGG-16: LPIPS-VGG of the NanoWM protocol (evaluation/nanowm.py)
 module purge && module load arch/a100 pytorch-gpu/py3/2.8.0
 "$WORK/envs/tinyworlds-a100/bin/python" - <<'EOF'
 from huggingface_hub import snapshot_download
 snapshot_download('facebook/vit-mae-large')
 import lpips
 lpips.LPIPS(net='alex')
+lpips.LPIPS(net='vgg')
 from pytorch_fid.inception import fid_inception_v3
 fid_inception_v3()
 print('weights cached')

@@ -19,7 +19,7 @@
 
 \begin{document}
 \small
-\noindent{\Large\bfseries tinyworlds --- results so far}\hfill last updated 2026-11-09
+\noindent{\Large\bfseries tinyworlds --- results so far}\hfill last updated 2026-11-28
 
 \paragraph{Metrics.}
 Tokenizer: reconstruction PSNR/SSIM on held-out frames.
@@ -77,16 +77,36 @@ continuous temporal KL-VAE & \best{44.46} & \best{0.995} & CoMo-ViT, full $z$ & 
 \multicolumn{11}{l}{\textit{Pixel space: no tokenizer, 4$\times$4 pixel patches; 13M, 30k, same recipe as the flow-matching row}} \\
 none (pixels) & -- & -- & CoMo-ViT, full $z$ & 0.561 & pixel flow matching & 32.08 & 0.880 & 0.087 & \pr{44} & $v$-prediction, shift 3; 32 steps 31.21 vs latent 32.78 \\
 none (pixels) & -- & -- & CoMo-ViT, full $z$ & 0.561 & pixel EDM & 33.73 & 0.926 & 0.045 & \pr{44} & EDM, $P_\text{mean}$ +0.4; 32 steps 28.93 (speckled samples) \\
+none (pixels) & -- & -- & small action, one stage & -- & pixel flow matching, 200k & 33.00 & 0.923 & 0.045 & \pr{62} & 5 h data, confirm half, 32 Euler steps; $x$-prediction with velocity loss, rotary positions, lr 1e-4, focal $\gamma$ 1 with clipped strip; latent twin (\pr{55}, strip clipped, 200k): 32.95 dB; judge-box LPIPS still-walk / moving 0.102 / 0.129 vs latent 0.081 / 0.091; strip 22.27 vs 24.13 dB; 1.19 vs 1.27 frames/s: pixel space does not replace latent \\
 \midrule
 \multicolumn{11}{l}{\textit{Merged training stages --- in progress}} \\
 continuous per-frame KL-VAE, joint & 45.01 & \best{0.995} & CoMo-Tok joint, full $z$ & 0.510 & CoMo decoder & 33.48 & 0.926 & 0.040 & \pr{30} & tokenizer + CoMo trained jointly, 50k \\
 \bottomrule
 \end{tabular}
 
+\subsection*{Zelda long rollouts}
+3 real context frames $\to$ 32 generated frames, each fed back as context; 69 rollouts of the confirm half (scored once), 32 Euler steps.
+5 h tokenizer, one-stage action model (200k) and the flow-matching dynamics ``strip clipped'' (13M, 200k); the four other rows continue it for 100k steps (lr 1e-4, batch 64, one seed).
+Link box = Link's 32 px box. Copy of the last real frame: 26.63 / 19.64 / 17.66 / 16.23 dB, box LPIPS 0.402.
+
+\noindent\begin{tabular}{l c c c c c l p{11cm}}
+\toprule
+& \multicolumn{4}{c}{PSNR$\uparrow$ at frame} & Link box LPIPS$\downarrow$ & & \\
+\cmidrule(lr){2-5}
+Dynamics & 1 & 8 & 16 & 32 & frame 32 & PR & Notes \\
+\midrule
+strip clipped baseline & 33.13 & 23.87 & 20.36 & 17.44 & 0.389 & \pr{60} & 200k steps; 8 Euler steps: 18.57 dB / 0.383 at frame 32 \\
+continued unchanged & \best{33.35} & \best{24.14} & 20.51 & 17.52 & 0.367 & \pr{60} & control: + 100k steps, nothing changed; 8 Euler steps: 18.15 / 0.389 \\
+noisy context & 32.72 & 24.12 & 20.78 & 18.01 & \best{0.365} & \pr{60} & context latents mixed with noise $s \sim U(0, 0.7)$ in training; 8 Euler steps: 18.20 / 0.378 \\
+noisy context + play noise & 32.31 & 24.19 & 20.98 & 18.21 & 0.370 & \pr{60} & row above, context noise 0.1 also at play; 8 Euler steps: 18.81 / 0.364 \\
+own outputs & 32.74 & 24.10 & \best{21.09} & \best{18.38} & 0.375 & \pr{60} & context frames remade by the model in training (one-step chain); 8 Euler steps: 19.47 / 0.335; vs control over both halves (138 rollouts): $+0.90 \pm 0.27$ dB at frame 32, $-0.58 \pm 0.08$ at frame 1 \\
+\bottomrule
+\end{tabular}
+
 
 % ---------------------------------------------------------------------------
 \newpage
-\section*{Push-T (128 px, ground-truth actions)}
+\section*{Push-T (128 px)}
 NanoWM protocol: 21 val episodes, 256 clips, 1 real frame $\to$ 3 predicted autoregressively. NanoWM predictions re-scored with our scorer (validated against theirs).
 
 \noindent\begin{tabular}{l c c l c l c c c l N}
@@ -94,6 +114,7 @@ NanoWM protocol: 21 val episodes, 256 clips, 1 real frame $\to$ 3 predicted auto
 -- & -- & -- & -- & -- & copy last frame & 26.59 & 0.950 & 0.056 & -- & baseline \\
 -- & -- & -- & ground truth & -- & NanoWM-B/2 (100k) & \best{35.10} & \best{0.985} & \best{0.009} & -- & external reference \\
 FSQ temporal & 42.84 & 0.996 & ground truth & -- & MaskGIT, 30k & 34.54 & 0.983 & 0.018 & \pr{8} & FID 26.0 vs 9.0 \\
+continuous per-frame KL-VAE & \best{54.85} & \best{0.999} & CoMo-Tok, full $z$ (4 numbers) & -- & flow matching, 100k & 36.28 & 0.987 & 0.010 & \pr{61} & learned actions read from the real future frames, not like-for-like; FID 10.1 \\
 \bottomrule
 \end{tabular}
 

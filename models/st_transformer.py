@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 from einops import rearrange
-from models.positional_encoding import build_spatial_only_pe, sincos_time
+from models.positional_encoding import build_spatial_only_pe, sincos_time, rotary_table, rotate
 from models.norms import AdaptiveNormalizer
 from models.patch_embed import PatchEmbedding
 import math
@@ -20,7 +20,7 @@ class QKNorm(nn.Module):
 
 
 class SpatialAttention(nn.Module):
-    def __init__(self, embed_dim, num_heads, conditioning_dim=None, qk_norm=False, dropout=0.0):
+    def __init__(self, embed_dim, num_heads, conditioning_dim=None, qk_norm=False, dropout=0.0, rope_grid=None):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -35,6 +35,12 @@ class SpatialAttention(nn.Module):
         self.norm = AdaptiveNormalizer(embed_dim, conditioning_dim)
         self.dropout = nn.Dropout(dropout)  # on the sublayer output, before the residual add (p = 0: identity)
         self.qk_norm = QKNorm(self.head_dim) if qk_norm else None  # None = original attention, old checkpoints load
+        # rope_grid (Hp, Wp): rotary positions on queries and keys (None = off, old checkpoints load: no weights, no saved buffer)
+        self.rope = rope_grid is not None
+        if self.rope:
+            cos, sin = rotary_table(rope_grid, self.head_dim)  # [P, D/2] each
+            self.register_buffer('rope_cos', cos, persistent=False)
+            self.register_buffer('rope_sin', sin, persistent=False)
 
     def forward(self, x, conditioning=None):
         B, T, P, E = x.shape
@@ -46,6 +52,10 @@ class SpatialAttention(nn.Module):
         v = rearrange(self.v_proj(x), 'B T P (H D) -> (B T) H P D', H=self.num_heads)
         if self.qk_norm is not None:
             q, k = self.qk_norm(q, k)  # [(B*T), H, P, D] each
+        if self.rope:  # after the QK norm: a rotation keeps the norms
+            assert P == self.rope_cos.shape[0], f'rotary positions were built for {self.rope_cos.shape[0]} patches, got {P}'
+            cos, sin = self.rope_cos.to(q.dtype), self.rope_sin.to(q.dtype)
+            q, k = rotate(q, cos, sin), rotate(k, cos, sin)  # [(B*T), H, P, D] each
 
         # attention(q, k, v) = softmax(qk^T / sqrt(d)) v, as a fused kernel (flash / memory-efficient on CUDA):
         # never materializes the [(B*T), H, P, P] scores, which is 4 GB per layer at P = 1024 (128px, patch 4)
@@ -221,10 +231,10 @@ class MoESwiGLUFFN(nn.Module):
 class STTransformerBlock(nn.Module):
     def __init__(self, embed_dim, num_heads, hidden_dim, causal=True, conditioning_dim=None,
                  use_moe=False, num_experts=4, top_k_experts=2, moe_aux_loss_coeff=0.01, temporal=True, qk_norm=False,
-                 dropout=0.0):
+                 dropout=0.0, rope_grid=None):
         super().__init__()
         assert dropout == 0 or not use_moe, 'dropout is not implemented for the MoE feed-forward'
-        self.spatial_attn = SpatialAttention(embed_dim, num_heads, conditioning_dim, qk_norm, dropout)
+        self.spatial_attn = SpatialAttention(embed_dim, num_heads, conditioning_dim, qk_norm, dropout, rope_grid)
         # temporal=False: spatial-only block, each frame is processed independently of the others
         self.temporal_attn = TemporalAttention(embed_dim, num_heads, causal, conditioning_dim, qk_norm, dropout) if temporal else None
         if use_moe:
@@ -249,7 +259,7 @@ class STTransformerBlock(nn.Module):
 class STTransformer(nn.Module):
     def __init__(self, embed_dim, num_heads, hidden_dim, num_blocks, causal=True, conditioning_dim=None,
                  use_moe=False, num_experts=4, top_k_experts=2, moe_aux_loss_coeff=0.01, temporal=True, qk_norm=False,
-                 dropout=0.0):
+                 dropout=0.0, rope_grid=None):
         super().__init__()
         self.temporal = temporal
         # calculate temporal PE dim
@@ -261,7 +271,7 @@ class STTransformer(nn.Module):
                 embed_dim, num_heads, hidden_dim, causal, conditioning_dim,
                 use_moe=use_moe, num_experts=num_experts,
                 top_k_experts=top_k_experts, moe_aux_loss_coeff=moe_aux_loss_coeff,
-                temporal=temporal, qk_norm=qk_norm, dropout=dropout,
+                temporal=temporal, qk_norm=qk_norm, dropout=dropout, rope_grid=rope_grid,
             )
             for _ in range(num_blocks)
         ])

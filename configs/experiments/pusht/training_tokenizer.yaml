@@ -1,0 +1,46 @@
+# Stage 1 of the Push-T pipeline: the per-frame KL tokenizer alone. Data: scripts/data/convert_pusht.py (frames 5
+# environment steps apart, 128 px). Held-out curve on data/pusht_test_frames.h5 (the 21 validation episodes).
+# Launch (Jean Zay, from the run folder):
+#   export NG_RUN_ROOT_DIR=$PWD/results/pusht_tokenizer
+#   sbatch cluster/jeanzay/train.slurm scripts/tokenizer/train_video_tokenizer.py \
+#       --config configs/experiments/pusht/tokenizer.yaml --training_config configs/experiments/pusht/training_tokenizer.yaml
+dataset: PUSHT
+video_tokenizer_config: configs/experiments/pusht/tokenizer.yaml
+run_video_tokenizer: true
+run_latent_actions: false
+run_dynamics: false
+use_wandb: true
+wandb_project: tinyworlds
+preload_ratio: 1.0
+
+context_length: 4         # frames per clip, as in the tokenizer yaml
+patch_size: 4             # 1024 tokens per 128px frame
+frame_size: 128           # the .h5 is 128 px
+latent_dim: 16            # KL tokenizer: 16 continuous channels per token
+num_bins: 4               # FSQ only (unused)
+n_actions: 16             # unused (no LAM); required by the schema
+
+amp: true
+tf32: true
+compile: true
+
+num_workers: 8
+pin_memory: true
+
+distributed:
+  use_ddp: false
+  use_fsdp: false
+  reshard_after_forward: false
+nproc_per_node: 1
+standalone: true
+
+latent_actions_config: configs/latent_actions.yaml   # not run
+dynamics_config: configs/dynamics.yaml                 # not run
+
+optimizer: adamw
+muon_momentum: 0.95
+muon_backend_steps: 5
+use_moe: false
+num_experts: 4
+top_k_experts: 2
+moe_aux_loss_coeff: 0.01

@@ -1,4 +1,5 @@
-"""Scores of discrete / continuous action codes: entropy, NMI against labels, seeded k-means, held-out linear R^2."""
+"""Scores of discrete / continuous action codes: entropy, NMI against labels, seeded k-means, held-out linear R^2,
+and read-outs fit on one set of pairs and scored on another (linear_r2, mlp_r2)."""
 
 import math
 
@@ -14,6 +15,42 @@ def heldout_r2(feats, target):
     w = torch.linalg.lstsq(X[:h], y[:h]).solution
     resid = y[h:] - X[h:] @ w
     return float(1 - resid.pow(2).sum() / (y[h:] - y[h:].mean(0)).pow(2).sum().clamp_min(1e-8))
+
+
+def r2_per_target(pred, target):
+    # pred, target: [N, K] -> R^2 of each target column [K] (1 - residual sum of squares / total sum of squares)
+    resid = (target - pred).pow(2).sum(0)  # [K]
+    total = (target - target.mean(0)).pow(2).sum(0).clamp_min(1e-12)  # [K]
+    return (1 - resid / total).numpy()
+
+
+def linear_r2(x_fit, y_fit, x_test, y_test):
+    # least squares with bias from x [N, D] to y [N, K], fit on one set and scored on another -> (R^2 per target [K],
+    # predictions on the test set [M, K])
+    def with_bias(x):
+        return torch.cat([x.double(), torch.ones(len(x), 1, dtype=torch.double)], 1)  # [N, D + 1]
+    w = torch.linalg.lstsq(with_bias(x_fit), y_fit.double()).solution  # [D + 1, K]
+    pred = with_bias(x_test) @ w  # [M, K]
+    return r2_per_target(pred, y_test.double()), pred.float()
+
+
+def mlp_r2(x_fit, y_fit, x_test, y_test, hidden=64, steps=2000, lr=1e-3, seed=0):
+    # the same read-out through a small MLP (2 hidden layers), inputs and targets standardised with the fit set's
+    # statistics, full-batch Adam -> R^2 per target [K]. Above linear_r2: the information is there, but not linearly.
+    torch.manual_seed(seed)
+    mx, sx = x_fit.mean(0), x_fit.std(0).clamp_min(1e-8)
+    my, sy = y_fit.mean(0), y_fit.std(0).clamp_min(1e-8)
+    net = torch.nn.Sequential(torch.nn.Linear(x_fit.shape[1], hidden), torch.nn.GELU(), torch.nn.Linear(hidden, hidden),
+                              torch.nn.GELU(), torch.nn.Linear(hidden, y_fit.shape[1]))
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    xn, yn = (x_fit - mx) / sx, (y_fit - my) / sy
+    for _ in range(steps):
+        opt.zero_grad()
+        torch.nn.functional.mse_loss(net(xn), yn).backward()
+        opt.step()
+    with torch.no_grad():
+        pred = net((x_test - mx) / sx) * sy + my  # [M, K]
+    return r2_per_target(pred.double(), y_test.double())
 
 
 def entropy_nats(counts):

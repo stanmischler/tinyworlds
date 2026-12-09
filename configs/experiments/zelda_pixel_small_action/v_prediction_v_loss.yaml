@@ -1,0 +1,42 @@
+# Pixel-space flow matching, v-prediction with the velocity loss.
+# The "strip clipped" recipe (small_action_dynamics/dynamics_strip_clipped.yaml) with pixel patches in place of the tokenizer's
+# latents, rotary positions, and a learning rate of 1e-4. Launch: training_eight_gpus.yaml.
+batch_size_per_gpu: 8      # x 8 GPUs = a batch of 64
+gradient_accumulation_steps: 1
+n_updates: 200000
+learning_rate: 0.0001
+log_interval: 5000   # checkpoint + sampled-prediction PNG (100k and the final step are scored)
+
+use_actions: true
+extra_frame_skip: 2   # YouTube windows at rows (r, r + 2, ...), the action model's YouTube pair step
+
+embed_dim: 256
+num_heads: 8
+hidden_dim: 512
+num_blocks: 12
+
+pixel_space: true     # no tokenizer: the model predicts patch_size x patch_size pixel patches (patch_size from the training yaml)
+dynamics_type: flow
+fm_pred: v            # network output: x = the clean next frame (velocity derived), v = the velocity
+fm_loss_space: v      # the loss compares: v = velocities, x = clean frames
+fm_shift: 3.0
+qk_norm: true
+rope: true            # 2D rotary positions in the spatial attention
+ema_decay: 0.999
+seed: 0
+
+# error-weighted loss, on the 4x4 pixel patches
+token_loss: focal         # mean(sg((e / per-sample mean e)^focal_gamma) * e) over the patches
+focal_gamma: 1.0
+focal_exclude_scroll_strip: false
+focal_strip_clip: true   # the strip revealed by the camera scroll counts, its weight capped at 1
+
+video_tokenizer_path:   # unused in pixel space
+latent_actions_path: results/small_action_actions_oversampling_crop_shift_200000_yt2   # action dir: action model + mean/std
+action_file: data/zelda_more_train_small_action_oversampling_crop_shift_200000_yt2.npy  # raw (s, a) per row: base .h5 from row 0, then YouTube
+
+test_eval_h5: data/zelda_test_frames.h5
+test_eval_interval: 0   # off: the curve would score the confirm half; report numbers come from eval_next_frame.py
+
+# resume: set to a checkpoint dir (…/dynamics/checkpoints/dynamics_step_N)
+checkpoint:

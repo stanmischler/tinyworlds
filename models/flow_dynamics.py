@@ -30,7 +30,7 @@ class FlowDynamicsModel(nn.Module):
     last frame is noised; the context frames are clean (their time embedding is t = 1). Each frame's FiLM conditioning
     is [action a_{t-1} (zeros at frame 0), embedding of its flow time], so the backbone's per-frame adaptive norms act as
     adaLN for the noise level. fm_pred 'v' regresses the velocity, 'x' predicts x1 and derives the velocity; the loss is
-    the velocity MSE in both cases. Samples are rounded to the FSQ grid at the very end (unless round_latents is False, for
+    the velocity MSE in both cases (loss_space "x": the clean-frame MSE). Samples are rounded to the FSQ grid at the very end (unless round_latents is False, for
     the unit-RMS latents of a continuous tokenizer). fm_source "copy" (FlowC2S) and "bridge" (Brownian bridge) start the
     flow from the previous frame instead of noise."""
 
@@ -39,8 +39,15 @@ class FlowDynamicsModel(nn.Module):
                  t_eps=0.05, round_latents=True, fm_source="noise", fm_source_noise=0.0, noise_cond=False, random_context=False,
                  bridge_loss="stabilised", bridge_t_max=0.999, bridge_delta=1e-4, correction=False, correction_weight=1.0,
                  token_loss="mse", token_loss_weight=1.0, topk_frac=0.05, focal_gamma=1.0, action_dropout_prob=0.0,
-                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0, focal_cap=None, consistent_target=False):
+                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0, focal_cap=None, consistent_target=False,
+                 rope=False, loss_space="v"):
         super().__init__()
+        # loss_space: what the loss compares. "v" = the velocity, (v_hat - v)^2 (original); "x" = the clean frame,
+        # (x1_hat - x1)^2 = s^2 (v_hat - v)^2 (for s >= t_eps with fm_pred x): the same error without the 1 / s^2 weight of the velocity loss, so the
+        # nearly clean noise levels count less. The token weights (token_loss) are computed on the same error.
+        assert loss_space in ("v", "x"), loss_space
+        assert loss_space == "v" or (fm_source == "noise" and not correction), 'loss_space "x" needs fm_source "noise" and no correction'
+        self.loss_space = loss_space
         # context noise (GameNGen-style noise augmentation, fm_source "noise" only): in training each context frame is
         # mixed with Gaussian noise as the predicted frame is, (1 - s) x + s eps, s ~ U(0, context_noise_max) per frame and
         # sample, and its flow time input says so (t = 1 - s). The model learns to read imperfect contexts, as in its own
@@ -92,7 +99,10 @@ class FlowDynamicsModel(nn.Module):
         self.transformer = STTransformer(
             embed_dim, num_heads, hidden_dim, num_blocks, causal=True,
             conditioning_dim=self.action_dim + time_dim * (2 if self.noise_cond else 1), qk_norm=qk_norm, dropout=dropout,
+            # rope: rotary positions in the spatial attention, on top of the absolute ones added to the input
+            rope_grid=(H // patch_size, W // patch_size) if rope else None,
         )
+        assert not (rope and action_token), 'rotary positions do not support the action token (it has no place on the grid)'
         # action token: each frame's action a_{t-1} is also embedded as one extra token appended to that frame's P image
         # tokens, so they can attend to it in spatial attention; it goes through every block and is dropped before the
         # output head. FiLM still carries the action and the flow time. Zero-init: the token starts as the zero vector.
@@ -162,13 +172,19 @@ class FlowDynamicsModel(nn.Module):
         out = m.transformer(emb, conditioning=self._conditioning(actions, t, T, alpha, m.time_mlp))  # [B, T, P(+1), E]
         return m.output_mlp(out[:, :, :P])  # [B, T, P, L] action token dropped
 
+    def velocity_and_clean_frame(self, latents, actions, t):
+        # last frame: velocity v_hat [B, P, L] and predicted clean frame x1_hat [B, P, L]; the network gives one, the
+        # other follows from x1 = x_t + s v (s = 1 - t, the noise level)
+        out = self.net(latents, actions, t)[:, -1].float()  # [B, P, L]
+        xt = latents[:, -1].float()  # [B, P, L] the noisy frame
+        s = (1 - t[:, -1])[:, None, None]  # [B, 1, 1] noise level of the target
+        if self.fm_pred == "v":
+            return out, xt + s * out
+        return (out - xt) / s.clamp_min(self.t_eps), out  # v = (x1_hat - x_t) / max(s, t_eps)
+
     def velocity(self, latents, actions, t):
         # velocity of the last frame: [B, P, L]
-        out = self.net(latents, actions, t)[:, -1]  # [B, P, L]
-        if self.fm_pred == "v":
-            return out
-        s = (1 - t[:, -1]).clamp_min(self.t_eps)[:, None, None]  # [B, 1, 1] noise level of the target
-        return (out.float() - latents[:, -1].float()) / s  # (x1_hat - x_t) / (1 - t)
+        return self.velocity_and_clean_frame(latents, actions, t)[0]
 
     def drop_actions(self, actions):
         # actions: [B, T-1, A] -> same, each action replaced by the null action with prob. action_dropout_prob
@@ -176,10 +192,10 @@ class FlowDynamicsModel(nn.Module):
         return torch.where(drop[..., None], self.null_action.to(actions.dtype), actions)  # [B, T-1, A]
 
     def token_weighted_loss(self, v_hat, v, token_mask=None, loss_mask=None, strip_mask=None):
-        # v_hat, v: [B, P, L] predicted and true velocity; token_mask: [B, P] moving tokens (token_loss "motion");
+        # v_hat, v: [B, P, L] predicted and true velocity (or clean frame, loss_space "x"); token_mask: [B, P] moving tokens (token_loss "motion");
         # loss_mask: [B, P] tokens in the loss (None = all), e.g. without the border revealed by a token shift;
         # strip_mask: [B, P] tokens of the strip the camera scroll reveals, token_loss "focal" only (None = no special case)
-        e = ((v_hat.float() - v) ** 2).mean(-1)  # [B, P] per-token velocity error
+        e = ((v_hat.float() - v) ** 2).mean(-1)  # [B, P] per-token error (of the velocity, or of the clean frame)
         valid = torch.ones_like(e) if loss_mask is None else loss_mask.float()  # [B, P]
         mse = (valid * e).sum() / valid.sum().clamp_min(1)  # mean error over the valid tokens (= e.mean() if all valid)
         if self.token_loss == "motion":
@@ -256,20 +272,56 @@ class FlowDynamicsModel(nn.Module):
             t[:, :-1] = 1 - sc
         noisy = torch.cat([ctx, xt[:, None]], dim=1)  # [B, T, P, L]
         t[:, -1] = tt
-        v_hat = self.velocity(noisy, conditioning, t)  # [B, P, L]
+        v_hat, x1_net = self.velocity_and_clean_frame(noisy, conditioning, t)  # [B, P, L] each
         if self.consistent_target:
             v = (x1 - xt) / s.clamp_min(self.t_eps)[:, None, None]  # [B, P, L] = x1 - x0 when s >= t_eps
         else:
             v = x1 - x0  # [B, P, L]
-        loss = self.token_weighted_loss(v_hat, v, token_mask, loss_mask, strip_mask)
-        x1_hat = xt + s[:, None, None] * v_hat.float()  # [B, P, L] predicted clean latents (for the frequency loss)
         parts = {}  # loss terms to log
+        if self.loss_space == "x":
+            loss = self.token_weighted_loss(x1_net, x1, token_mask, loss_mask, strip_mask)  # error on the clean frame
+            parts['velocity_mse'] = F.mse_loss(v_hat.detach().float(), x1 - x0)  # plain velocity error, to read next to the v-loss runs
+        else:
+            loss = self.token_weighted_loss(v_hat, v, token_mask, loss_mask, strip_mask)  # error on the velocity
+        x1_hat = xt + s[:, None, None] * v_hat.float()  # [B, P, L] predicted clean latents (for the frequency loss)
         if self.correction:
             v_corr = self.corrected_velocity(latents[:, :-1], xt, v_hat, conditioning, t)  # [B, P, L]
             corr_loss = F.mse_loss(v_corr, x1 - x0)
-            parts = {'flow_loss': loss.detach(), 'corr_loss': corr_loss.detach()}
+            parts.update(flow_loss=loss.detach(), corr_loss=corr_loss.detach())
             loss = loss + self.correction_weight * corr_loss
         return v_hat, (x1_hat, s, parts), loss
+
+    @torch.no_grad()
+    def remake_last(self, latents, actions, s=None):
+        # the model's own one-step version of a window's last frame, given the frames before it (no gradient):
+        # noise the real frame to a level s, then one Euler step to the clean estimate, as x1_hat in forward()
+        # latents: [B, T, P, L], the first T - 1 are the context (labelled clean), the last is the real frame;
+        # actions: [B, T-1, A] or None; s: [B] noise level, None = drawn here, s ~ U(0, 1) -> [B, P, L]
+        B, T, P, L = latents.shape
+        z = latents[:, -1].float()  # [B, P, L]
+        s = torch.rand(B, device=latents.device) if s is None else s  # [B]
+        sb = s[:, None, None]  # [B, 1, 1]
+        xs = (1 - sb) * z + sb * torch.randn_like(z)  # [B, P, L]
+        t = torch.ones(B, T, device=latents.device)  # [B, T] context is labelled clean (t = 1)
+        t[:, -1] = 1 - s
+        inp = torch.cat([latents[:, :-1].float(), xs[:, None]], dim=1)  # [B, T, P, L]
+        v = self.velocity(inp, actions, t).float()  # [B, P, L]
+        return xs + sb * v  # [B, P, L] at s = 0 this is z itself
+
+    @torch.no_grad()
+    def remake_context(self, latents, actions):
+        # context of the trained window as the model itself would have produced it, in a chain (context_remake).
+        # latents: [B, 2T-1, P, L] real clip, the trained window is its last T frames; actions: [B, 2T-2, A] or None,
+        # actions[:, j] leads from frame j to frame j + 1. For T = 4 (frames z0 .. z6):
+        #   c3 = remake(z3 | z0, z1, z2),  c4 = remake(z4 | z1, z2, c3),  c5 = remake(z5 | z2, c3, c4)
+        # -> [B, T, P, L] = (c3, c4, c5, z6): remade context, real last frame
+        T = (latents.shape[1] + 1) // 2
+        frames = list(latents[:, :T - 1].float().unbind(dim=1))  # T - 1 real frames [B, P, L], the remade ones are appended
+        for k in range(T - 1):  # remake frame T - 1 + k from the window of frames k .. T - 1 + k
+            window = torch.stack(frames[k:] + [latents[:, T - 1 + k].float()], dim=1)  # [B, T, P, L]
+            window_actions = None if actions is None else actions[:, k:k + T - 1]  # [B, T-1, A] as a T-frame sample at frame k
+            frames.append(self.remake_last(window, window_actions))
+        return torch.stack(frames[T - 1:] + [latents[:, -1].float()], dim=1)  # [B, T, P, L]
 
     def bridge_point(self, z0, z1):
         # Brownian bridge between the clean previous frame z0 and the next frame z1 ([B, P, L] each), ViBT Eq. 7-8:
@@ -339,9 +391,11 @@ class FlowDynamicsModel(nn.Module):
         return v_null + self.guidance_scale * (v - v_null)
 
     @torch.no_grad()
-    def sample_next(self, context_latents, conditioning, num_steps, generator=None):
-        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None
+    def sample_next(self, context_latents, conditioning, num_steps, generator=None, noise=None):
+        # context_latents: [B, Tc, P, L]; conditioning: [B, Tc, A] (last = transition into the new frame) or None;
+        # noise: [B, P, L] starting noise chosen by the caller (noise source only), None = drawn here
         # Euler integration from noise over the shifted grid; returns the rounded new frame [B, P, L]
+        assert noise is None or self.fm_source == "noise", 'a given starting noise needs fm_source "noise"'
         B, Tc, P, L = context_latents.shape
         dev = context_latents.device
         if self.fm_source == "copy":
@@ -349,7 +403,7 @@ class FlowDynamicsModel(nn.Module):
         elif self.fm_source == "bridge":
             x = context_latents[:, -1].float()  # [B, P, L] bridge: start from the clean last context frame
         else:
-            x = torch.randn(B, P, L, device=dev, generator=generator)  # [B, P, L]
+            x = torch.randn(B, P, L, device=dev, generator=generator) if noise is None else noise.float()  # [B, P, L]
         s_grid = shift_noise_level(torch.linspace(1, 0, num_steps + 1, device=dev), self.fm_shift)  # [N+1], 1 -> 0
         t = torch.ones(B, Tc + 1, device=dev)  # [B, Tc+1]
         ctx = context_latents.float()  # [B, Tc, P, L]
