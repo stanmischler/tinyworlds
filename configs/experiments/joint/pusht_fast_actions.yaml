@@ -1,0 +1,22 @@
+# The joint pixel model on Push-T, flow loss only, with a 10x faster action encoder. Merged over base.yaml; one change against
+# pusht_flow_only.yaml: action lr 3e-5 -> 3e-4 (still linear to 10%, still 3x below the flow lr). In the flow-only run the action
+# gradient sat above its 0.5 clip in 80-100% of steps and the action spread stopped moving after 25k steps: the encoder was
+# held back by its learning rate. 3e-5 came from the Zelda crash fix; Push-T showed no action-driven instability.
+#   sbatch --job-name=train cluster/adastra/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pusht_fast_actions.yaml
+run_name: joint_pixel_pusht_fast_actions
+side: pixel
+dataset: pusht
+train_h5: data/pusht_frames.h5
+window_fraction: 0.0
+action_dim: 4
+hide_border: false
+clean_weight: 0.0
+contrastive_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 3.0e-4
+probe_interval: 500
+ckpt_interval: 5000
+early_ckpt_until: 10000
+early_ckpt_interval: 1000
