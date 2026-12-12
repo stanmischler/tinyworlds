@@ -1,0 +1,6 @@
+# As pixel_no_clean_frame.yaml, restarted from its step-20000 checkpoint (copied into this run's folder), with one change: each token's flow-loss weight capped at 5.
+#   test queue, 8 H100, stopped by the 80 min time limit at about step 45000
+run_name: restart_capped_weights
+side: pixel
+clean_weight: 0.0
+focal_cap: 5.0

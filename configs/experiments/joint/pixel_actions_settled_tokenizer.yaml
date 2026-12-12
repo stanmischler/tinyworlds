@@ -1,0 +1,6 @@
+# As latent_pixel_actions.yaml, with one change: the tokenizer's learning rate reaches 1% at step 50k instead of 200k, then stays.
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_actions_settled_tokenizer.yaml
+run_name: joint_pixel_actions_settled_tokenizer
+side: latent_pixel_actions
+tokenizer_steps: 50000

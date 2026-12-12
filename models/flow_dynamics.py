@@ -39,8 +39,8 @@ class FlowDynamicsModel(nn.Module):
                  t_eps=0.05, round_latents=True, fm_source="noise", fm_source_noise=0.0, noise_cond=False, random_context=False,
                  bridge_loss="stabilised", bridge_t_max=0.999, bridge_delta=1e-4, correction=False, correction_weight=1.0,
                  token_loss="mse", token_loss_weight=1.0, topk_frac=0.05, focal_gamma=1.0, action_dropout_prob=0.0,
-                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0, rope=False,
-                 loss_space="v"):
+                 motion_loss_per_sample=False, dropout=0.0, action_token=False, context_noise_max=0.0, focal_cap=None, consistent_target=False,
+                 rope=False, loss_space="v"):
         super().__init__()
         # loss_space: what the loss compares. "v" = the velocity, (v_hat - v)^2 (original); "x" = the clean frame,
         # (x1_hat - x1)^2 = s^2 (v_hat - v)^2 (for s >= t_eps with fm_pred x): the same error without the 1 / s^2 weight of the velocity loss, so the
@@ -59,6 +59,12 @@ class FlowDynamicsModel(nn.Module):
         assert token_loss == "mse" or fm_source != "bridge", 'token_loss needs fm_source "noise" or "copy"'
         self.token_loss, self.token_loss_weight = token_loss, float(token_loss_weight)
         self.topk_frac, self.focal_gamma = float(topk_frac), float(focal_gamma)
+        # focal_cap: the largest focal weight a token may get (None = no cap), so one badly predicted token cannot dominate a batch
+        self.focal_cap = None if focal_cap is None else float(focal_cap)
+        # consistent_target: the target velocity is (x1 - x_t) / max(s, t_eps), the same division as the prediction (as JiT does).
+        # False: the target is x1 - x0, which differs below t_eps, so there even a perfect clean-frame guess keeps a loss
+        assert not consistent_target or fm_source == "noise", 'consistent_target needs fm_source "noise"'
+        self.consistent_target = bool(consistent_target)
         # motion_loss_per_sample: the moving-token term is each sample's mean error over its moving tokens, averaged over
         # the samples that have any (False = pooled over the batch, so the samples with the most motion dominate)
         self.motion_loss_per_sample = bool(motion_loss_per_sample)
@@ -216,6 +222,8 @@ class FlowDynamicsModel(nn.Module):
             rest = valid if strip_mask is None else valid * (~strip_mask).float()  # [B, P] tokens the mean is taken over
             e_mean = (rest * e).sum(1, keepdim=True) / rest.sum(1, keepdim=True).clamp_min(1)  # [B, 1]
             w = (e / e_mean.clamp_min(1e-8)).pow(self.focal_gamma).detach()  # [B, P]
+            if self.focal_cap is not None:
+                w = w.clamp(max=self.focal_cap)  # [B, P]
             if strip_mask is not None:
                 w = torch.where(strip_mask, w.clamp(max=1.0), w)  # [B, P]
             return (valid * w * e).sum() / valid.sum().clamp_min(1)
@@ -231,12 +239,14 @@ class FlowDynamicsModel(nn.Module):
         c = self.net(inp, actions, t, modules=self.corrector)[:, -1].float()  # [B, P, L]
         return v + self.correction_gate * (c - v)  # [B, P, L]
 
-    def forward(self, latents, training=True, conditioning=None, targets=None, token_mask=None, loss_mask=None, strip_mask=None):
+    def forward(self, latents, training=True, conditioning=None, targets=None, token_mask=None, loss_mask=None, strip_mask=None,
+                noise_level=None):
         # latents: [B, T, P, L] clean FSQ (or continuous) latents; conditioning: [B, T-1, A] actions. Returns
         # (v_hat, (x1_hat, s, parts), loss) like DynamicsModel.forward returns (logits, mask, loss); x1_hat = x_t + s * v_hat [B, P, L]
         # is the predicted clean last frame, s [B] its noise level and parts the loss terms to log ({} without correction).
         # token_mask: [B, P] moving tokens (token_loss "motion"); loss_mask: [B, P] tokens in the loss (None = all);
         # strip_mask: [B, P] tokens of the scroll-revealed strip, error weight capped at 1 (token_loss "focal")
+        # noise_level: None = drawn per sample (training); a number = that noise level for every sample (a fixed probe)
         if self.null_action is not None and self.training and conditioning is not None:
             conditioning = self.drop_actions(conditioning)
         if self.random_context and training and latents.shape[1] > 2:
@@ -248,7 +258,10 @@ class FlowDynamicsModel(nn.Module):
         B, T, P, L = latents.shape
         x1 = latents[:, -1].float()  # [B, P, L]
         x0 = self.source(latents[:, -2]) if self.fm_source == "copy" else torch.randn_like(x1)  # [B, P, L]
-        s = shift_noise_level(torch.rand(B, device=latents.device), self.fm_shift)  # [B] noise level
+        if noise_level is None:
+            s = shift_noise_level(torch.rand(B, device=latents.device), self.fm_shift)  # [B] noise level
+        else:
+            s = torch.full((B,), float(noise_level), device=latents.device)  # [B]
         tt = 1 - s  # [B] flow time
         xt = tt[:, None, None] * x1 + s[:, None, None] * x0  # [B, P, L]
         ctx = latents[:, :-1].float()  # [B, T-1, P, L]
@@ -260,12 +273,16 @@ class FlowDynamicsModel(nn.Module):
         noisy = torch.cat([ctx, xt[:, None]], dim=1)  # [B, T, P, L]
         t[:, -1] = tt
         v_hat, x1_net = self.velocity_and_clean_frame(noisy, conditioning, t)  # [B, P, L] each
+        if self.consistent_target:
+            v = (x1 - xt) / s.clamp_min(self.t_eps)[:, None, None]  # [B, P, L] = x1 - x0 when s >= t_eps
+        else:
+            v = x1 - x0  # [B, P, L]
         parts = {}  # loss terms to log
         if self.loss_space == "x":
             loss = self.token_weighted_loss(x1_net, x1, token_mask, loss_mask, strip_mask)  # error on the clean frame
             parts['velocity_mse'] = F.mse_loss(v_hat.detach().float(), x1 - x0)  # plain velocity error, to read next to the v-loss runs
         else:
-            loss = self.token_weighted_loss(v_hat, x1 - x0, token_mask, loss_mask, strip_mask)  # error on the velocity
+            loss = self.token_weighted_loss(v_hat, v, token_mask, loss_mask, strip_mask)  # error on the velocity
         x1_hat = xt + s[:, None, None] * v_hat.float()  # [B, P, L] predicted clean latents (for the frequency loss)
         if self.correction:
             v_corr = self.corrected_velocity(latents[:, :-1], xt, v_hat, conditioning, t)  # [B, P, L]

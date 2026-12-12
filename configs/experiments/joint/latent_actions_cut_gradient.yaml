@@ -1,0 +1,7 @@
+# As latent_latent_actions.yaml, with one change: the action encoder reads the latents without gradient, so the prediction
+# losses no longer reach the tokenizer's encoder through the action.
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/latent_actions_cut_gradient.yaml
+run_name: joint_latent_actions_cut_gradient
+side: latent_latent_actions
+cut_action_gradient: true

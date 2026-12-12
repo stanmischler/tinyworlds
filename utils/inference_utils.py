@@ -22,6 +22,9 @@ def load_models(video_tokenizer_path, latent_actions_path, dynamics_path, device
     # Load tokenizer and dynamics, and Latent Actions if using actions; a pixel-space dynamics model gets PixelPatches
     # (its patch size) as tokenizer, and video_tokenizer_path is ignored
     dyn_cfg = dynamics_config(dynamics_path)
+    if dyn_cfg.get('model_type') == 'joint':  # joint study: one checkpoint holds the three parts; imported here only
+        from experiments.joint.predictor import load_joint
+        return load_joint(dynamics_path, device)
     if dyn_cfg.get('pixel_space', False):
         video_tokenizer = PixelPatches(dyn_cfg['patch_size']).to(device)
     else:

@@ -1,0 +1,9 @@
+# As latent_latent_actions.yaml, with three changes: the action encoder reads the latents without gradient; the tokenizer's
+# learning rate reaches 1% at step 50k instead of 200k, then stays; the clean-frame loss no longer updates the tokenizer's decoder.
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/latent_actions_three_fixes.yaml
+run_name: joint_latent_actions_three_fixes
+side: latent_latent_actions
+cut_action_gradient: true
+tokenizer_steps: 50000
+clean_trains_decoder: false

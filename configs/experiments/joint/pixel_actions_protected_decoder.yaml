@@ -1,0 +1,8 @@
+# As latent_pixel_actions.yaml, with two changes: the tokenizer's learning rate reaches 1% at step 50k instead of 200k, then stays;
+# and the clean-frame loss no longer updates the tokenizer's decoder (it is trained by reconstruction only).
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_actions_protected_decoder.yaml
+run_name: joint_pixel_actions_protected_decoder
+side: latent_pixel_actions
+tokenizer_steps: 50000
+clean_trains_decoder: false

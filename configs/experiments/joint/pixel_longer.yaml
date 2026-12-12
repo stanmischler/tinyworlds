@@ -1,0 +1,11 @@
+# Joint pixel, 100,000 more steps: starts from the finished 200,000-step run, with the learning rates raised again to 0.3 of
+# their first values and decayed as before (5% warm-up, cosine for the flow transformer, linear for the action encoder).
+#   sbatch --nodes=2 cluster/jeanzay/train_nodes.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_longer.yaml
+run_name: joint_pixel_longer
+side: pixel
+init_from: results/joint_pixel/joint/checkpoints/step_200000
+n_updates: 100000
+flow_lr: 3.0e-4
+action_lr: 3.0e-5
+seed: 1                # other windows than the first run's first 100,000 steps

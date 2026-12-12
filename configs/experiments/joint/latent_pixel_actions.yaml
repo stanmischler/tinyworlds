@@ -1,0 +1,5 @@
+# Tokenizer + action encoder on pixels + flow transformer on latents, trained together.
+#   sbatch --gres=gpu:8 --cpus-per-task=64 cluster/jeanzay/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/latent_pixel_actions.yaml
+run_name: joint_latent_pixel_actions
+side: latent_pixel_actions

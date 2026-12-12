@@ -1,0 +1,5 @@
+# As pixel_no_clean_frame.yaml, restarted from its step-20000 checkpoint (copied into this run's folder), with no change: does the crash at 22-27k come back?
+#   test queue, 8 H100, stopped by the 50 min time limit at about step 30000
+run_name: restart_control
+side: pixel
+clean_weight: 0.0

@@ -70,6 +70,7 @@ def score(path, split):
         out[f'{g}_n'] = int(boxed.sum())
         out[f'{g}_judge_box_lpips'] = float(lpips[boxed].mean()) if boxed.any() else None
         out[f'{g}_copy_judge_box_lpips'] = float(copy_lpips[boxed].mean()) if boxed.any() else None
+        out[f'{g}_t'] = frame_t(windows)[boxed].tolist()  # frame t of the group's boxed windows (scripts/eval/link_box_sheet.py --groups)
     still = masks[GROUP] & ~np.isnan(lpips)  # per-window values, for the intervals
     out[f'{GROUP}_t'], out[f'{GROUP}_values'] = frame_t(windows)[still].tolist(), lpips[still].tolist()
     return out
