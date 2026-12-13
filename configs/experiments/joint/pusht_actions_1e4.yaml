@@ -1,0 +1,21 @@
+# The joint pixel model on Push-T, flow loss only, action encoder lr 1e-4: between the flow-only run (3e-5) and the faster-actions
+# run (3e-4). One change against pusht_flow_only.yaml: action lr 3e-5 -> 1e-4 (linear to 10%). At 3e-5 the actions carried the
+# move's up-down part (MLP R2 dy .75, dx .46); at 3e-4 its left-right part (dx .68, dy .22) and frames lost 1 dB.
+#   sbatch --job-name=train cluster/adastra/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pusht_actions_1e4.yaml
+run_name: joint_pixel_pusht_actions_1e4
+side: pixel
+dataset: pusht
+train_h5: data/pusht_frames.h5
+window_fraction: 0.0
+action_dim: 4
+hide_border: false
+clean_weight: 0.0
+contrastive_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 1.0e-4
+probe_interval: 500
+ckpt_interval: 5000
+early_ckpt_until: 10000
+early_ckpt_interval: 1000
