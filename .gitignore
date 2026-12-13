@@ -12,3 +12,9 @@ configs/dev/dev_training_cpu.yaml
 docs/*.pdf
 logs/
 .cache/
+# derived per-checkpoint data of the joint action probe and play page
+experiments/joint/action_probe/*.npz
+experiments/joint/action_probe/*.png
+experiments/joint/action_probe/results.json
+experiments/joint/play_action_map/actions.json
+experiments/joint/play_action_map/map.json
