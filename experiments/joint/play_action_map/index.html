@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Joint pixel model, flow loss only</title>
+<style>
+  :root {
+    --bg: #0e1013; --panel: #15181d; --line: #262b33; --ink: #e6e8eb; --dim: #8a929e; --faint: #5b6370;
+    --accent: #ffd166; --accent-ink: #1a1300; --err: #e5746a;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+  body { min-height: 100vh; outline: none; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 20px 24px 32px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header p { margin: 0; color: var(--dim); font-size: 13px; }
+  h2 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--faint);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 30px; }
+  .top { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { .top { grid-template-columns: 1fr; } }
+  .below { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 18px; align-items: start; }
+  @media (max-width: 900px) { .below { grid-template-columns: 1fr; } }
+  section + section { margin-top: 18px; }
+
+  .square { position: relative; width: 100%; aspect-ratio: 1; background: #000; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .square canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #cv { image-rendering: pixelated; image-rendering: crisp-edges; }
+  #map { background: #0a0b0d; cursor: crosshair; touch-action: none; }
+  .tag { position: absolute; left: 10px; top: 10px; padding: 2px 8px; border-radius: 4px; background: #000b; color: var(--accent); font: 12px var(--mono); }
+  .state { position: absolute; right: 10px; top: 10px; padding: 2px 8px; border-radius: 4px; background: #000b; color: var(--dim); font: 12px var(--mono); }
+  .state.busy { color: var(--accent); }
+  .tip { position: absolute; pointer-events: none; padding: 2px 7px; border-radius: 4px; background: #000d; border: 1px solid var(--line);
+    font: 11px var(--mono); white-space: nowrap; display: none; z-index: 2; }
+
+  .readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 10px; background: var(--line);
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .readout div { background: var(--panel); padding: 7px 12px; }
+  .readout b { display: block; font: 600 18px var(--mono); font-variant-numeric: tabular-nums; }
+  .readout span { color: var(--dim); font-size: 11px; }
+
+  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover { border-color: var(--faint); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; border-right: 1px solid var(--line); padding: 4px 10px; font: 12px var(--mono); letter-spacing: 0; text-transform: none; white-space: nowrap; }
+  .seg button:last-child { border-right: 0; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  label { color: var(--dim); font-size: 13px; }
+  kbd { font: 11px var(--mono); color: var(--ink); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--panel); }
+  .help { color: var(--dim); font-size: 12.5px; line-height: 1.8; margin-top: 10px; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; font-size: 12px; color: var(--dim); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; cursor: default; }
+  .legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .note { color: var(--faint); font-size: 12px; margin-top: 8px; }
+
+  .played { margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .played .line { font-size: 13px; color: var(--dim); }
+  .played .line b { color: var(--ink); font-weight: 600; }
+  .bars { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+  .bars div { position: relative; height: 34px; background: #0e1013; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .bars i { position: absolute; left: 0; right: 0; background: var(--accent); opacity: .8; }
+  .bars u { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--faint); }
+  .nums { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 3px; font: 10.5px var(--mono); color: var(--dim); text-align: center; }
+
+  .strip { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .strip figure { margin: 0; min-width: 0; }
+  .strip img, .strip .empty { width: 100%; aspect-ratio: 1; display: block; image-rendering: pixelated; border: 1px solid var(--line); border-radius: 4px; background: #0a0b0d; }
+  .strip figcaption { margin-top: 2px; font: 10px var(--mono); color: var(--faint); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .strip figure:last-child img { border-color: var(--accent); }
+  .gallery { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .gallery img { width: 100%; aspect-ratio: 1; display: block; image-rendering: pixelated; border: 2px solid transparent; border-radius: 4px; cursor: pointer; opacity: .8; }
+  .gallery img:hover { opacity: 1; border-color: var(--faint); }
+  .gallery img.sel { opacity: 1; border-color: var(--accent); }
+  .err { color: var(--err); font: 12px var(--mono); margin-top: 10px; min-height: 16px; }
+</style>
+</head>
+<body tabindex="0">
+<div class="wrap">
+  <header>
+    <h1>Joint pixel model, flow loss only</h1>
+    <p id="meta">loading the model…</p>
+  </header>
+
+  <div class="top">
+    <section>
+      <h2><span>Game · one frame per input</span>
+        <span><button id="reset">Reset <kbd>R</kbd></button></span></h2>
+      <div class="square">
+        <canvas id="cv" width="128" height="128"></canvas>
+        <div class="tag" id="tag">–</div>
+        <div class="state" id="state">waiting for a key</div>
+      </div>
+      <div class="readout">
+        <div><b id="ms">–</b><span>ms / frame (model)</span></div>
+        <div><b id="tick">0</b><span>frames generated</span></div>
+        <div><span class="seg" id="steps" title="sampling steps per frame"></span><span style="display:block;margin-top:3px">sampling steps</span></div>
+      </div>
+      <div class="help">
+        <kbd>&larr;</kbd> <kbd>&uarr;</kbd> <kbd>&rarr;</kbd> <kbd>&darr;</kbd> or <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> walk one frame (two keys = diagonal, hold to repeat) ·
+        <kbd>Space</kbd> stand one frame · <kbd>R</kbd> reset · <kbd>1</kbd>–<kbd>5</kbd> sampling steps · <kbd>M</kbd> next map view<br>
+        Nothing moves without a key or a click. The camera is held still, so walking off the screen does not scroll the map.
+        <label style="margin-left:6px"><input type="checkbox" id="seeded"> fixed noise seed</label>
+      </div>
+    </section>
+
+    <section style="margin-top:0">
+      <h2><span>Action map · click or drag</span><span class="seg" id="views"></span></h2>
+      <div class="square">
+        <canvas id="map"></canvas>
+        <div class="tip" id="tip"></div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="played">
+        <div class="line" id="playedLine">No action played yet.</div>
+        <div class="bars" id="bars"></div>
+        <div class="nums" id="nums"></div>
+      </div>
+      <div class="note">Dots: the model's own 8-number action on each judged held-out pair, on two PCA axes. A clicked point is rebuilt from 2 of the 8 dimensions (the other 6 at their mean).</div>
+    </section>
+  </div>
+
+  <div class="below">
+    <section>
+      <h2><span>Last 8 frames</span></h2>
+      <div class="strip" id="strip"></div>
+    </section>
+    <section style="margin-top:0">
+      <h2><span>Start frame (held-out)</span></h2>
+      <div class="gallery" id="gallery"></div>
+    </section>
+  </div>
+  <div class="err" id="err"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d'), mapCv = $('map'), mx = mapCv.getContext('2d');
+let info, M, session = null, inflight = false, pending = null, steps = 8, scene = 0, strip = [];
+let held = new Set(), view = 0, trail = [], coords = [], extent = 1, hover = -1;
+
+const KEYS = { ArrowUp: 'U', ArrowDown: 'D', ArrowLeft: 'L', ArrowRight: 'R', w: 'U', s: 'D', a: 'L', d: 'R', W: 'U', S: 'D', A: 'L', D: 'R' };
+const VIEWS = [[0, 1], [0, 2], [1, 2]];
+const NAMES = { STANDING: 'standing', U: 'up', D: 'down', L: 'left', R: 'right', UL: 'up-left', UR: 'up-right', DL: 'down-left', DR: 'down-right',
+                TURN: 'turn', ATTACK: 'attack', INTERACT: 'interact' };
+const COLORS = { STANDING: '#8d96a3', U: '#4c9be8', D: '#ff9838', L: '#4fc46a', R: '#f0605d', UL: '#35d0e0', UR: '#b58cf0', DL: '#d8d24a', DR: '#f58fd0',
+                 TURN: '#ffffff', ATTACK: '#ffffff', INTERACT: '#ffffff' };
+
+// ---- linear algebra on 8 numbers
+const dot = (u, v) => u.reduce((s, x, i) => s + x * v[i], 0);
+const project = a => M.axes.map(ax => dot(a.map((x, i) => x - M.mean[i]), ax));           // 8 numbers -> 8 PCA coordinates
+const fromPlane = (cx, cy) => { const [i, j] = VIEWS[view]; return M.mean.map((m, k) => m + cx * M.axes[i][k] + cy * M.axes[j][k]); };
+function nearestKey(a) {  // nearest label mean, distance in units of each number's spread
+  let best = null;
+  for (const [lab, e] of Object.entries(info.actions)) {
+    if (!KEYLABELS.includes(lab)) continue;
+    const d = Math.sqrt(keyVector(lab).reduce((s, m, k) => s + ((m - a[k]) / M.scale[k]) ** 2, 0));
+    if (!best || d < best.d) best = { lab, d };
+  }
+  return best;
+}
+
+function label() {
+  const u = held.has('U') && !held.has('D'), d = held.has('D') && !held.has('U');
+  const l = held.has('L') && !held.has('R'), r = held.has('R') && !held.has('L');
+  return ((u ? 'U' : d ? 'D' : '') + (l ? 'L' : r ? 'R' : '')) || 'STANDING';
+}
+const keyVector = lab => info.actions[lab].mean_still || info.actions[lab].mean;
+
+// ---- the map
+function sizeMap() {
+  const r = mapCv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  mapCv.width = Math.round(r.width * dpr); mapCv.height = Math.round(r.height * dpr);
+  mx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawMap();
+}
+const PAD = 34;
+function geom() { const w = mapCv.getBoundingClientRect().width; return { w, half: (w - 2 * PAD) / 2, c: w / 2 }; }
+const toPx = (cx, cy) => { const g = geom(); return [g.c + cx / extent * g.half, g.c - cy / extent * g.half]; };
+const toCoord = (px, py) => { const g = geom(); return [(px - g.c) / g.half * extent, (g.c - py) / g.half * extent]; };
+
+function drawMap() {
+  if (!M) return;
+  const g = geom(), [i, j] = VIEWS[view];
+  mx.clearRect(0, 0, g.w, g.w);
+  // frame, zero lines, ticks
+  mx.strokeStyle = '#1b1f26'; mx.lineWidth = 1;
+  mx.strokeRect(PAD, PAD, g.w - 2 * PAD, g.w - 2 * PAD);
+  mx.beginPath(); mx.moveTo(g.c, PAD); mx.lineTo(g.c, g.w - PAD); mx.moveTo(PAD, g.c); mx.lineTo(g.w - PAD, g.c); mx.stroke();
+  mx.fillStyle = '#5b6370'; mx.font = '10px ui-monospace, Menlo, monospace'; mx.textAlign = 'center'; mx.textBaseline = 'top';
+  const tick = extent > 0.35 ? 0.2 : 0.1;
+  for (let v = -Math.floor(extent / tick) * tick; v <= extent + 1e-9; v += tick) {
+    const [px] = toPx(v, 0), [, py] = toPx(0, v);
+    mx.fillText(v.toFixed(1), px, g.w - PAD + 4);
+    mx.textAlign = 'right'; mx.textBaseline = 'middle'; mx.fillText(v.toFixed(1), PAD - 4, py); mx.textAlign = 'center'; mx.textBaseline = 'top';
+  }
+  mx.fillStyle = '#8a929e'; mx.font = '11px -apple-system, sans-serif';
+  mx.fillText(`PCA axis ${i + 1} · ${(100 * M.share[i]).toFixed(0)}% of the variance`, g.c, g.w - 15);
+  mx.save(); mx.translate(11, g.c); mx.rotate(-Math.PI / 2); mx.textBaseline = 'middle';
+  mx.fillText(`PCA axis ${j + 1} · ${(100 * M.share[j]).toFixed(0)}% of the variance`, 0, 0); mx.restore();
+  // the judged pairs
+  M.points.forEach((p, k) => {
+    const [px, py] = toPx(coords[k][i], coords[k][j]);
+    mx.globalAlpha = k === hover ? 1 : 0.62; mx.fillStyle = COLORS[p.label] || '#fff';
+    mx.beginPath(); mx.arc(px, py, k === hover ? 4.5 : 2.3, 0, 6.3); mx.fill();
+  });
+  mx.globalAlpha = 1;
+  // the key actions: ringed, named
+  mx.font = '600 11px -apple-system, sans-serif'; mx.textAlign = 'left'; mx.textBaseline = 'middle';
+  for (const lab of Object.keys(info.actions)) {
+    if (!KEYLABELS.includes(lab)) continue;
+    const c = project(keyVector(lab)), [px, py] = toPx(c[i], c[j]);
+    mx.strokeStyle = '#0a0b0d'; mx.lineWidth = 4; mx.beginPath(); mx.arc(px, py, 6, 0, 6.3); mx.stroke();
+    mx.strokeStyle = COLORS[lab]; mx.lineWidth = 2; mx.beginPath(); mx.arc(px, py, 6, 0, 6.3); mx.stroke();
+    mx.lineWidth = 3; mx.strokeStyle = '#0a0b0d'; mx.strokeText(NAMES[lab], px + 10, py); mx.fillStyle = '#e6e8eb'; mx.fillText(NAMES[lab], px + 10, py);
+  }
+  // the actions played: a fading trail, the last one lit
+  const pts = trail.map(t => { const c = project(t.a); return toPx(c[i], c[j]); });
+  for (let k = 1; k < pts.length; k++) {
+    mx.strokeStyle = `rgba(255, 209, 102, ${0.12 + 0.5 * k / pts.length})`; mx.lineWidth = 1.5;
+    mx.beginPath(); mx.moveTo(...pts[k - 1]); mx.lineTo(...pts[k]); mx.stroke();
+  }
+  pts.forEach(([px, py], k) => {
+    const last = k === pts.length - 1, alpha = last ? 1 : 0.15 + 0.5 * k / pts.length;
+    if (last) {
+      const glow = mx.createRadialGradient(px, py, 0, px, py, 26);
+      glow.addColorStop(0, 'rgba(255, 209, 102, .55)'); glow.addColorStop(1, 'rgba(255, 209, 102, 0)');
+      mx.fillStyle = glow; mx.beginPath(); mx.arc(px, py, 26, 0, 6.3); mx.fill();
+    }
+    mx.fillStyle = `rgba(255, 209, 102, ${alpha})`; mx.beginPath(); mx.arc(px, py, last ? 6.5 : 3.5, 0, 6.3); mx.fill();
+    if (last) { mx.strokeStyle = '#fff'; mx.lineWidth = 2; mx.beginPath(); mx.arc(px, py, 6.5, 0, 6.3); mx.stroke(); }
+  });
+}
+const KEYLABELS = ['STANDING', 'U', 'D', 'L', 'R', 'UL', 'UR', 'DL', 'DR'];
+
+function setView(v) {
+  view = v;
+  [...$('views').children].forEach((b, k) => b.classList.toggle('on', k === v));
+  drawMap();
+}
+
+function showPlayed(a, source) {
+  const near = nearestKey(a), c = project(a), [i, j] = VIEWS[view];
+  const rest = Math.sqrt(c.reduce((s, x, k) => s + (k === i || k === j ? 0 : x * x), 0));
+  $('playedLine').innerHTML = `<b>${source}</b> · nearest key mean: <b>${NAMES[near.lab]}</b> at ${near.d.toFixed(2)} spreads · ` +
+    `on the map (${c[i].toFixed(2)}, ${c[j].toFixed(2)}), ${rest.toFixed(2)} off this plane`;
+  const lo = info.ranges.min, hi = info.ranges.max, span = Math.max(...lo.map(Math.abs), ...hi.map(Math.abs));
+  [...$('bars').children].forEach((el, k) => {
+    const h = Math.min(50, 50 * Math.abs(a[k]) / span), bar = el.firstChild;
+    bar.style.height = h + '%'; bar.style.top = a[k] >= 0 ? (50 - h) + '%' : '50%';
+  });
+  [...$('nums').children].forEach((el, k) => { el.textContent = (a[k] >= 0 ? '+' : '') + a[k].toFixed(2); });
+}
+
+// ---- the game
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+const draw = src => new Promise(res => { const im = new Image(); im.onload = () => { ctx.drawImage(im, 0, 0); res(); }; im.src = src; });
+function renderStrip() {
+  const cells = [];
+  for (let i = 0; i < 8; i++) {
+    const f = strip[strip.length - 8 + i];
+    cells.push(f ? `<figure><img src="${f.src}" alt=""><figcaption>${f.lab}</figcaption></figure>`
+                 : '<figure><div class="empty"></div><figcaption>&nbsp;</figcaption></figure>');
+  }
+  $('strip').innerHTML = cells.join('');
+}
+function pushStrip(src, lab) { strip.push({ src, lab }); if (strip.length > 8) strip.shift(); renderStrip(); }
+
+async function showStart(j) {
+  session = j.session; strip = []; trail = []; pending = null;
+  $('tick').textContent = 0; $('tag').textContent = '–'; $('playedLine').textContent = 'No action played yet.';
+  for (const f of j.frames) { await draw(f); pushStrip(f, 'start'); }
+  drawMap();
+}
+async function start(id) {
+  scene = id;
+  document.querySelectorAll('.gallery img').forEach(i => i.classList.toggle('sel', +i.dataset.id === id));
+  await showStart(await api('/api/start', { scene: id }));
+  document.body.focus();
+}
+async function reset() { if (session) await showStart(await api('/api/reset', { session })); }
+
+// one input = one frame. While a frame is being sampled, only the latest map point waits (a drag); key repeats are dropped.
+async function play(a, source, tag, queue) {
+  if (!session) return;
+  if (inflight) { if (queue) pending = { a, source, tag }; return; }
+  inflight = true;
+  $('state').textContent = 'sampling…'; $('state').classList.add('busy');
+  trail.push({ a }); if (trail.length > 7) trail.shift();
+  $('tag').textContent = tag; showPlayed(a, source); drawMap();
+  const body = { session, steps, vector: a };
+  if ($('seeded').checked) body.seed = 0;
+  try {
+    const j = await api('/api/step', body);
+    await draw(j.frame); pushStrip(j.frame, tag);
+    $('tick').textContent = j.t; $('ms').textContent = Math.round(j.ms); $('err').textContent = '';
+  } catch (e) {
+    $('err').textContent = e.message;
+    if (/session/.test(e.message)) await start(scene);
+  }
+  inflight = false;
+  $('state').textContent = 'waiting for a key'; $('state').classList.remove('busy');
+  if (pending) { const p = pending; pending = null; play(p.a, p.source, p.tag, true); }
+}
+function playKey() { const lab = label(); play(keyVector(lab), `key: ${NAMES[lab]}`, NAMES[lab], false); }
+
+function setSteps(n) { steps = n; [...$('steps').children].forEach(b => b.classList.toggle('on', +b.dataset.n === n)); }
+
+async function init() {
+  [info, M] = await Promise.all([fetch('/api/info').then(r => r.json()), fetch('/api/map').then(r => r.json())]);
+  coords = M.points.map(p => project(p.a));
+  const reach = coords.map(c => Math.max(Math.abs(c[0]), Math.abs(c[1]), Math.abs(c[2]))).sort((x, y) => x - y);
+  extent = 1.12 * reach[Math.floor(0.99 * (reach.length - 1))];  // the few pairs beyond are drawn outside the frame, clipped by the canvas
+  $('meta').textContent = `Zelda, 128×128 · checkpoint at ${(info.checkpoint_step / 1000).toFixed(0)}k steps · ${M.points.length} judged pairs on the map · running on ${info.device}`;
+  $('steps').innerHTML = info.steps.map(n => `<button data-n="${n}">${n}</button>`).join('');
+  $('steps').onclick = e => { if (e.target.dataset.n) { setSteps(+e.target.dataset.n); e.target.blur(); } };
+  setSteps(info.default_steps);
+  $('views').innerHTML = VIEWS.map(([i, j]) => `<button>axes ${i + 1} × ${j + 1}</button>`).join('');
+  [...$('views').children].forEach((b, k) => b.onclick = () => { setView(k); b.blur(); });
+  const counts = {}; M.points.forEach(p => { const k = KEYLABELS.includes(p.label) ? p.label : 'other'; counts[k] = (counts[k] || 0) + 1; });
+  $('legend').innerHTML = [...KEYLABELS, 'other'].filter(k => counts[k]).map(k =>
+    `<span><i style="background:${COLORS[k] || '#fff'}"></i>${k === 'other' ? 'turn / attack / interact' : NAMES[k]} (${counts[k]})</span>`).join('');
+  $('gallery').innerHTML = info.scenes.map(s => `<img data-id="${s.id}" src="/api/thumb/${s.id}" alt="start frame ${s.id + 1}">`).join('');
+  $('gallery').onclick = e => { if (e.target.dataset.id) start(+e.target.dataset.id); };
+  $('bars').innerHTML = '<div><i></i><u></u></div>'.repeat(8); $('nums').innerHTML = '<span>·</span>'.repeat(8);
+  renderStrip(); setView(0); sizeMap();
+  await start(0);
+}
+
+// keyboard on window, so focus never matters. Each key-down event (the first press and the system's repeats) asks for one frame.
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || !info) return;
+  if (KEYS[e.key]) { held.add(KEYS[e.key]); e.preventDefault(); playKey(); return; }
+  if (e.key === ' ') { e.preventDefault(); play(keyVector('STANDING'), 'key: standing', 'standing', false); return; }
+  const k = e.key.toLowerCase();
+  if (k === 'r') reset();
+  else if (k === 'm') setView((view + 1) % VIEWS.length);
+  else if (/^[1-9]$/.test(k) && info.steps[+k - 1]) setSteps(info.steps[+k - 1]);
+});
+window.addEventListener('keyup', e => { if (KEYS[e.key]) held.delete(KEYS[e.key]); });
+window.addEventListener('blur', () => held.clear());
+window.addEventListener('resize', sizeMap);
+
+// the map: click or drag plays the point under the pointer; hover names the nearest judged pair
+let dragging = false;
+function mapPoint(e) { const r = mapCv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function playPointer(e) {
+  const [px, py] = mapPoint(e), [cx, cy] = toCoord(px, py);
+  if (Math.abs(cx) > extent * 1.05 || Math.abs(cy) > extent * 1.05) return;
+  const a = fromPlane(cx, cy).map(x => +x.toFixed(4));
+  play(a, 'map point', `map (${cx.toFixed(2)}, ${cy.toFixed(2)})`, true);
+}
+mapCv.addEventListener('pointerdown', e => { if (!M) return; dragging = true; mapCv.setPointerCapture(e.pointerId); playPointer(e); });
+mapCv.addEventListener('pointermove', e => {
+  if (!M) return;
+  if (dragging) return playPointer(e);
+  const [px, py] = mapPoint(e), [i, j] = VIEWS[view];
+  let best = -1, bd = 81;
+  coords.forEach((c, k) => { const [x, y] = toPx(c[i], c[j]), d = (x - px) ** 2 + (y - py) ** 2; if (d < bd) { bd = d; best = k; } });
+  if (best !== hover) { hover = best; drawMap(); }
+  const tip = $('tip');
+  if (best >= 0) {
+    const p = M.points[best];
+    tip.textContent = `${NAMES[p.label] || p.label}${p.still ? ' · still camera' : ' · camera moving'}`;
+    tip.style.display = 'block'; tip.style.left = Math.min(px + 12, geom().w - 150) + 'px'; tip.style.top = (py + 12) + 'px';
+    tip.style.color = COLORS[p.label] || '#fff';
+  } else tip.style.display = 'none';
+});
+for (const ev of ['pointerup', 'pointercancel']) mapCv.addEventListener(ev, () => { dragging = false; });
+mapCv.addEventListener('pointerleave', () => { hover = -1; $('tip').style.display = 'none'; drawMap(); });
+
+$('reset').onclick = e => { reset(); e.currentTarget.blur(); };
+$('seeded').addEventListener('change', e => e.target.blur());
+
+init().catch(e => { $('meta').textContent = 'server not reachable'; $('err').textContent = e.message; });
+</script>
+</body>
+</html>

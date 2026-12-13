@@ -1,0 +1,12 @@
+# As pixel_no_clean_three_fixes.yaml (no clean-frame loss; consistent target, flow beta2 0.95, action lr 3e-5), with one change:
+# no contrastive loss (weight 0), so the flow loss is the only loss. The contrastive term is still computed and logged.
+#   sbatch cluster/adastra/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pixel_flow_only_three_fixes.yaml ckpt_interval=5000
+run_name: joint_pixel_flow_only_three_fixes
+side: pixel
+clean_weight: 0.0
+contrastive_weight: 0.0
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 3.0e-5
+probe_interval: 500
