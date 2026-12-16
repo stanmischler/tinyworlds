@@ -1,0 +1,21 @@
+# The joint pixel model on Push-T, flow loss + InfoNCE. One change against pusht_flow_only.yaml (action lr 3e-5): InfoNCE on, at the
+# Push-T three-stage action model's weight 0.004 (configs/experiments/pusht/action_model.yaml), with its positive: the action of
+# t -> t+2 rows (gap 1, jitter 1: forward only); negative: the reversed move t+1 -> t. Pairs whose t+2 leaves the episode are not drawn.
+#   sbatch --job-name=train cluster/adastra/train.slurm experiments/joint/train.py \
+#       --config configs/experiments/joint/base.yaml,configs/experiments/joint/pusht_infonce.yaml
+run_name: joint_pixel_pusht_infonce
+side: pixel
+dataset: pusht
+train_h5: data/pusht_frames.h5
+window_fraction: 0.0
+action_dim: 4
+hide_border: false
+clean_weight: 0.0
+contrastive_weight: 0.004
+consistent_target: true
+flow_beta2: 0.95
+action_lr: 3.0e-5
+probe_interval: 500
+ckpt_interval: 5000
+early_ckpt_until: 10000
+early_ckpt_interval: 1000

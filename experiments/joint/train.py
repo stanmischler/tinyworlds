@@ -164,8 +164,12 @@ def main():
     on_pusht = cfg.get('dataset', 'zelda') == 'pusht'
     if on_pusht:
         frames = pusht.load_frames(cfg.train_h5, device, cfg.get('frame_limit') or 0)  # uint8 [N, H, W, C]
-        starts = pusht.pair_starts(cfg.train_h5, len(frames))  # [M] rows t with t+1 in the same episode
-        draw = lambda g, size: (*pusht.sample_pairs(frames, starts, g, device, size), None, None)  # noqa: E731  no contrastive pair
+        if cfg.contrastive_weight > 0:  # InfoNCE: positive = the action of t -> t+2, so t+2 must be in the same episode too
+            starts = pusht.pair_starts(cfg.train_h5, len(frames), ahead=2)  # [M]
+            draw = lambda g, size: pusht.sample_pairs_near(frames, starts, g, device, size)  # noqa: E731
+        else:
+            starts = pusht.pair_starts(cfg.train_h5, len(frames))  # [M] rows t with t+1 in the same episode
+            draw = lambda g, size: (*pusht.sample_pairs(frames, starts, g, device, size), None, None)  # noqa: E731  no contrastive pair
         if first:
             print(f'{len(frames)} frames; {len(starts)} pairs inside episodes', flush=True)
     else:  # Zelda: the action model's pairs, kept when their two earlier frames exist
@@ -234,6 +238,8 @@ def main():
         probe_gen = torch.Generator().manual_seed(cfg.seed + 123)
         probe = draw(probe_gen, 32)  # whole frames, no window cut
     grad_max = {}  # the largest gradient norm of each part since the last log line (a spike between two lines still shows)
+    # stop_after_min: a job with a time limit (the 2 h test queue) saves a checkpoint and stops after so many minutes; the next job resumes
+    deadline = time.time() + 60 * cfg.stop_after_min if cfg.get('stop_after_min') else None
     model.train()
     for step in range(step0, cfg.n_updates + 1):
         opt.zero_grad(set_to_none=True)
@@ -249,6 +255,12 @@ def main():
         if first:  # every process holds the same weights after a step; one averaged copy is enough
             for averaged, current in zip(flow_ema.parameters(), model.flow.parameters()):
                 averaged.lerp_(current.detach(), 1 - cfg.ema_decay)
+        stop = False
+        if deadline is not None and step % cfg.log_interval == 0 and 0 < step < cfg.n_updates:  # process 0's clock decides for all
+            flag = torch.tensor([float(time.time() > deadline)], device=device)
+            if world > 1:
+                torch.distributed.broadcast(flag, 0)
+            stop = flag.item() > 0
 
         if first and step % cfg.log_interval == 0:
             rec = {'step': step, **{k: out[k].item() for k in ('loss', 'flow', 'clean', 'recon', 'nce')},
@@ -275,13 +287,14 @@ def main():
 
         # early_ckpt_until: up to this step, a checkpoint and the held-out check every early_ckpt_interval steps (a new dataset's first steps)
         early = step <= cfg.get('early_ckpt_until', 0) and step % cfg.get('early_ckpt_interval', cfg.ckpt_interval) == 0
-        if first and step > 0 and (step % cfg.ckpt_interval == 0 or early or step == cfg.n_updates):
+        if first and step > 0 and (step % cfg.ckpt_interval == 0 or early or step == cfg.n_updates or stop):
             ck = f'{ckpt_dir}/step_{step}'
             os.makedirs(ck, exist_ok=True)
             torch.save(model.state_dict(), f'{ck}/model_state_dict.pt')
             torch.save(flow_ema.state_dict(), f'{ck}/{EMA_FILE}')
             torch.save({'config': saved_config, 'step': step, 'opt': opt.state_dict(), 'sched': sched.state_dict()}, f'{ck}/state.pt.saving')
             os.replace(f'{ck}/state.pt.saving', f'{ck}/state.pt')  # state.pt appears only once complete: a job killed mid-save resumes from the checkpoint before
+        if first and step > 0 and (step % cfg.ckpt_interval == 0 or early or step == cfg.n_updates):  # not on a time stop
             check = pusht.heldout_check if on_pusht else heldout_check
             rec = {'step': step, **check(model, flow_ema, device, f'{viz_dir}/samples_step_{step}.png', cfg.heldout_windows, cfg.sample_steps)}
             print('HELDOUT ' + json.dumps(rec), flush=True)
@@ -290,8 +303,10 @@ def main():
             if wb:
                 wb.log({k: v for k, v in rec.items() if k != 'step'}, step=step)
             tick = time.time()
+        if stop:
+            break
     if first:
-        print('DONE', flush=True)
+        print(f'STOPPED at step {step} (time limit), relaunch to continue' if stop else 'DONE', flush=True)
     if world > 1:
         torch.distributed.destroy_process_group()
 
