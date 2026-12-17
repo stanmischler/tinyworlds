@@ -240,6 +240,7 @@ def main():
     grad_max = {}  # the largest gradient norm of each part since the last log line (a spike between two lines still shows)
     # stop_after_min: a job with a time limit (the 2 h test queue) saves a checkpoint and stops after so many minutes; the next job resumes
     deadline = time.time() + 60 * cfg.stop_after_min if cfg.get('stop_after_min') else None
+    stop = False  # also when a relaunch finds the run finished and the loop never runs
     model.train()
     for step in range(step0, cfg.n_updates + 1):
         opt.zero_grad(set_to_none=True)
