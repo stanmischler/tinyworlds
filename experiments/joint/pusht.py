@@ -32,11 +32,11 @@ def load_frames(path, device, limit=0):
     return out
 
 
-def pair_starts(path, n_rows):
-    # -> rows t [M] whose next row t+1 is in the same episode (the first n_rows rows only)
+def pair_starts(path, n_rows, ahead=1):
+    # -> rows t [M] whose row t+ahead is in the same episode (the first n_rows rows only). ahead 2: the InfoNCE positive t+2 exists too
     with h5py.File(path, 'r') as f:
         episode = f['episode_index'][:n_rows]  # [N]
-    return np.flatnonzero(episode[:-1] == episode[1:])
+    return np.flatnonzero(episode[:-ahead] == episode[ahead:])
 
 
 def to_pairs(frames, t):
@@ -49,6 +49,14 @@ def sample_pairs(frames, starts, gen, device, size):
     # a uniform draw of `size` training pairs -> (pairs [size, 2, 3, H, W], shifts [size, 1, 2] all 0: the camera never moves)
     t = torch.as_tensor(starts[torch.randint(len(starts), (size,), generator=gen).numpy()], device=device)
     return to_pairs(frames, t), torch.zeros(size, 1, 2, device=device)
+
+
+def sample_pairs_near(frames, starts, gen, device, size):
+    # as sample_pairs, plus the InfoNCE positive (as the three-stage action model, gap 1 jitter 1: forward only, row t-1+1 = t is
+    # the source frame itself) -> (pairs, shifts, x_near [size, 3, H, W] = frame t+2, s_near [size, 2] = 0). starts: pair_starts(ahead=2)
+    t = torch.as_tensor(starts[torch.randint(len(starts), (size,), generator=gen).numpy()], device=device)
+    x_near = frames[t + 2].permute(0, 3, 1, 2).float() / 127.5 - 1
+    return to_pairs(frames, t), torch.zeros(size, 1, 2, device=device), x_near, torch.zeros(size, 2, device=device)
 
 
 @torch.no_grad()
